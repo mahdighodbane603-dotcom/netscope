@@ -160,7 +160,8 @@ class Run:
         try:
             self._repository.update_agent_run(self.id, **result)
         except sqlite3.Error:
-            log.exception("Could not save agent run %s", self.id)
+            if not self._cancelled:
+                log.exception("Could not save agent run %s", self.id)
 
     def _result(self) -> dict:
         try:
@@ -174,8 +175,9 @@ class Run:
         except ModelError as error:
             return {"status": "failed", "error": str(error)}
         except Exception:
-            if not self._repository.agent_run(self.id):
-                return {"status": "cancelled"}  # its session was deleted meanwhile
+            # Cancelled, NetScope is closing, or the session was deleted meanwhile.
+            if self._cancelled or not self._repository.agent_run(self.id):
+                return {"status": "cancelled"}
             log.exception("The %s agent failed", self.agent)
             text = "Something went wrong. See the terminal for details."
             return {"status": "failed", "error": text}

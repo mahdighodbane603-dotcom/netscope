@@ -190,7 +190,14 @@ class TestLookups:
 
     def test_top_devices_are_sorted_and_readable(self, data):
         table = data.run("top_traffic", {"group_by": "device"})
-        assert table.rows[0] == ["family-nas", "Acme", NAS, "4.9 MB", "900 kB", "4 MB"]
+        assert table.rows[0] == ["family-nas", "Acme", "", NAS, "4.9 MB", "900 kB", "4 MB"]
+
+    def test_the_router_does_not_count_as_the_busiest_device(self, world, data):
+        with world.repository._db.transaction() as tx:
+            tx.execute("UPDATE session_devices SET role = 'gateway' WHERE mac = ?", (NAS_MAC,))
+        table = data.run("top_traffic", {"group_by": "device"})
+        assert [row[0] for row in table.rows] == ["alex-laptop", "family-nas"]
+        assert "passes on for the others" in table.note
 
     def test_shares_add_up_per_service(self, data):
         table = data.run("top_traffic", {"group_by": "service"})

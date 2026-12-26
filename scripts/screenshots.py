@@ -1,6 +1,9 @@
 """Takes the README screenshots from demo mode, using the installed Chrome or Edge.
 
-    uv run python scripts/screenshots.py
+    uv run python scripts/screenshots.py [OLLAMA_MODEL]
+
+With the name of an installed Ollama model, it also takes a picture of a real
+answer from the assistant.
 
 A fresh server with an empty temporary database is started for this, so no real
 device, address or session can appear in a picture.
@@ -57,15 +60,20 @@ def shoot(page: Page, name: str, view: str | None = None) -> None:
 def main() -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data:
+        model = sys.argv[1] if len(sys.argv) > 1 else ""
+        settings = f"NETSCOPE_AI=ollama\nOLLAMA_MODEL={model}\n" if model else ""
+        Path(data, ".env").write_text(settings, encoding="utf-8")
         command = [sys.executable, "-m", "netscope", "--demo", "--no-browser",
                    "--port", str(PORT), "--data-dir", data]  # fmt: skip
-        server = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        server = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, cwd=data)
         try:
             link = next(m[0] for line in server.stdout if (m := re.search(r"http://\S+", line)))
             time.sleep(8)  # let ten minutes of history load and reach the database
             with sync_playwright() as playwright:
                 browser = launch(playwright)
                 take_all(browser, link)
+                if model:
+                    ask_assistant(browser, link)
                 browser.close()
         finally:
             server.terminate()
@@ -93,6 +101,16 @@ def take_all(browser: Browser, link: str) -> None:
 
     page = open_page(browser, link, "light", 390, 844)
     shoot(page, "mobile")
+
+
+def ask_assistant(browser: Browser, link: str) -> None:
+    page = open_page(browser, link, "light", 1366, 1060)
+    page.evaluate("location.hash = `#/assistant`")
+    page.get_by_role("textbox", name="Question").fill("What used the most bandwidth today?")
+    page.get_by_role("button", name="Ask", exact=True).click()
+    page.get_by_text(re.compile("^Done")).wait_for(timeout=300_000)
+    page.wait_for_timeout(500)
+    shoot(page, "assistant")
 
 
 if __name__ == "__main__":

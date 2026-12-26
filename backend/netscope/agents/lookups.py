@@ -19,6 +19,9 @@ from netscope.redact import Redactor
 
 ROWS = 20
 _TEXT = 160  # longer values are cut before they reach a model
+_GATEWAY_NOTE = (
+    "The gateway (router) is listed last: its total is mostly traffic it passes on for the others."
+)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f]")
 _SEVERITIES = {"critical": 0, "high": 1, "medium": 2, "info": 3}
 
@@ -169,22 +172,28 @@ class Lookups:
         scope = self._scope(wanted.period)
         if wanted.group_by == "device":
             rows = self._db.query(
-                "SELECT mac, max(coalesce(nullif(label, ''), hostname)) AS name, vendor, ips, "
+                "SELECT mac, max(coalesce(nullif(label, ''), hostname)) AS name, vendor, "
+                "max(role) AS role, ips, "
                 "sum(bytes_sent) AS sent, sum(bytes_received) AS received FROM session_devices "
-                f"WHERE {scope.where} GROUP BY mac ORDER BY sent + received DESC",
+                f"WHERE {scope.where} GROUP BY mac "
+                "ORDER BY max(role) = 'gateway', sent + received DESC",
                 scope.parameters,
             )
             found = _Rows([
-                ("Device", "name"), ("Maker", "vendor"), ("IP address", "ip"),
+                ("Device", "name"), ("Maker", "vendor"), ("Role", "role"), ("IP address", "ip"),
                 ("Total", "size"), ("Sent", "size"), ("Received", "size"),
             ])  # fmt: skip
             for row in rows[:ROWS]:
                 found.rows.append([
-                    row["name"] or "", row["vendor"], ", ".join(json.loads(row["ips"])[:2]),
+                    row["name"] or "", row["vendor"], row["role"],
+                    ", ".join(json.loads(row["ips"])[:2]),
                     _size(row["sent"] + row["received"]), _size(row["sent"]),
                     _size(row["received"]),
                 ])  # fmt: skip
-            return self._table(f"Traffic per device, {scope.title}", found, len(rows), scope.note)
+            note = scope.note
+            if any(row["role"] == "gateway" for row in rows):
+                note = f"{_GATEWAY_NOTE} {note}".strip()
+            return self._table(f"Traffic per device, {scope.title}", found, len(rows), note)
 
         column = {"service": "service", "destination": "server_ip"}[wanted.group_by]
         rows = self._db.query(
