@@ -51,7 +51,7 @@ strict Content Security Policy, no `innerHTML`, bound SQL parameters, no shell.
 | --- | --- | --- | --- |
 | 21 | Red text on the "Forget known devices" button has too little contrast, in both themes. | axe-core, serious | **Fixed.** axe-core reports nothing in either theme |
 | 22 | Alerts jump from heading level 1 to 3; one table column has no heading. | axe-core, moderate and minor | **Fixed.** axe-core reports nothing |
-| 23 | After changing the page, keyboard focus stays in the menu, and nothing announces the new page. | Manual check | **Fixed.** Focus moves to the new page's heading, which screen readers read out. Not tried with a real screen reader |
+| 23 | After changing the page, keyboard focus stays in the menu, and nothing announces the new page. | Manual check | **Fixed.** Focus moves to the new page, and its name is announced. Not tried with a real screen reader |
 
 ## Performance
 
@@ -76,6 +76,7 @@ Done after the new features were built, on the same criteria.
 | A capture with 20,000 forged senders ran for over 400 seconds without an end | Now 76 seconds and 226 MB; the number of rows per session has a limit. Tested |
 | Forged devices could push a critical alert out of the live list of 500 | The least serious alerts leave first. Tested |
 | Exporting 200,000 connections as JSON took 40 seconds | Now 5 seconds. Tested |
+| After one failed download of the map file, *Try again* could never succeed | It asks again. Tested |
 | On Linux and macOS, other users of the computer could read the database | The folder and its files are now private. Tested there by the automatic tests |
 | `start.sh` was not executable | Fixed; the automatic tests start it on Linux and macOS |
 | Actions in the test workflow were referred to by movable tags | Pinned to exact commits |

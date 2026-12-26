@@ -283,6 +283,7 @@ Most columns are shown. The full schema with indexes is in
 | --- | --- |
 | Every detection, from a synthetic capture file to the alert, next to a harmless look-alike | All found, no false alarm |
 | Real traffic on Windows 11, compared with Windows' own counters for 30 seconds | 2,224 packets against 2,204, 433,567 bytes against 433,707 |
+| 25 minutes of real traffic, 129,629 packets | Memory steady at 132 to 133 MB, no false alarm |
 | Scan of a real home network, compared with Windows' neighbour table | The same 6 devices |
 | A capture with 1,004,052 packets | 27 seconds, 106 MB of memory |
 | A capture built to overload it: 1,000,000 packets from 20,000 forged senders | 76 seconds, 226 MB of memory |

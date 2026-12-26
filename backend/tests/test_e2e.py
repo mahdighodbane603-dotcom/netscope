@@ -252,7 +252,7 @@ def test_keyboard_alone(page):
     assert page.evaluate("document.activeElement.textContent") == "Skip to content"
     page.locator('nav a[data-page="alerts"]').focus()
     page.keyboard.press("Enter")
-    page.wait_for_function("document.activeElement.id === 'main'")  # focus follows the page
+    page.locator("#main:focus").wait_for()  # focus follows the page
     assert page.locator("#announcer").inner_text() == "Alerts"
     page.locator(".alert summary").first.focus()
     page.keyboard.press("Enter")
@@ -324,7 +324,17 @@ def test_dark_mode_is_remembered(page):
     assert page.evaluate("document.documentElement.dataset.theme") != before
 
 
-def test_stored_session_and_new_pcap_session(page, tmp_path):
+@pytest.fixture
+def changing_page(browser, tmp_path_factory):
+    """For tests that end the demo. The others share a server and need it running."""
+    for link in serve(tmp_path_factory.mktemp("changing"), "--demo"):
+        for page in watched(browser, link):
+            page.wait_for_selector(".alert, .mini a", timeout=20_000)
+            yield page
+
+
+def test_stored_session_and_new_pcap_session(changing_page, tmp_path):
+    page = changing_page
     from netscope.__main__ import _export_demo
 
     _export_demo(tmp_path / "sample.pcap")
@@ -495,6 +505,15 @@ class TestJudging:
         )
         page.wait_for_function("() => told.length > 1", timeout=20_000)
         assert "Told" in page.evaluate("told[1][0]")
+
+
+def test_a_missing_map_can_be_asked_for_again(page):
+    page.route("**/data/world.json", lambda r: r.fulfill(status=200, body="not JSON"))
+    open_view(page, "map")
+    page.get_by_text("This could not be loaded").wait_for()
+    page.unroute("**/data/world.json")
+    page.get_by_role("button", name="Try again").click()
+    page.locator(".land path").first.wait_for(state="attached")
 
 
 def test_map_and_encryption(page):

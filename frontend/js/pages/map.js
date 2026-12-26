@@ -5,7 +5,7 @@ import { dataPage, panel, setEmpty, simpleTable } from "../components.js";
 import { h, reconcile, s, setText } from "../dom.js";
 import * as format from "../format.js";
 
-let world; // loaded once
+let world = null; // loaded once, but asked for again after a failure
 
 async function loadWorld() {
   const response = await fetch("data/world.json");
@@ -33,7 +33,10 @@ export function map(app, id) {
     title: "World map",
     text: "Internet traffic by the country an address is registered in. Looked up in a file on this computer, so nobody learns what you look at.",
     load: async (session) => {
-      world ??= loadWorld();
+      world ??= loadWorld().catch((error) => {
+        world = null;
+        throw error;
+      });
       const [shapes, found] = await Promise.all([world, request("GET", `/sessions/${session}/destinations`, { query: { privacy: app.privacy } })]);
       return { shapes, ...found };
     },
