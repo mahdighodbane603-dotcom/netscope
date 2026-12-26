@@ -132,6 +132,8 @@ def _decode_transport(data: memoryview, packet: Packet) -> None:
         header_len = (data[12] >> 4) * 4
         if len(data) > header_len:
             packet.payload = data[header_len:]
+            if packet.src_port == 53 or packet.dst_port == 53:
+                packet.dns = _decode_dns_over_tcp(bytes(packet.payload))
     elif packet.transport == "udp":
         packet.src_port, packet.dst_port = struct.unpack_from("!HH", data)
         ports = {packet.src_port, packet.dst_port}
@@ -167,6 +169,31 @@ def decode_dns(message: bytes) -> DnsInfo | None:
         rcode=flags & 0x000F,
         addresses=addresses,
     )
+
+
+def _decode_dns_over_tcp(data: bytes) -> DnsInfo | None:
+    """The first message in a segment. Over TCP, two bytes with its length come first.
+
+    A segment can also start in the middle of a long answer. Those bytes mean nothing
+    here, so only something that is clearly a question or an answer counts.
+    """
+    for start in (2, 0):  # some programs send the length on its own
+        message = data[start:]
+        if len(message) < 12:
+            continue
+        if start and int.from_bytes(data[:2]) < 12:
+            continue
+        flags, questions = struct.unpack_from("!HH", message, 2)
+        if questions != 1 or flags & 0x7840:  # opcode and the bit that is always zero
+            continue
+        try:
+            _, end = _read_name(message, 12)
+            qtype, qclass = struct.unpack_from("!HH", message, end)
+        except (struct.error, IndexError, ValueError):
+            continue
+        if qclass == 1 and qtype in _DNS_TYPES:
+            return decode_dns(message)
+    return None
 
 
 def _read_addresses(message: bytes, offset: int, count: int) -> list[tuple[str, str]]:

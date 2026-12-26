@@ -113,13 +113,23 @@ class App {
 
   // -- drawing ------------------------------------------------------------------
 
-  redraw() {
-    if (!this.state) return;
+  #place() {
     const [, page = "overview", id = "", extra = ""] = location.hash.split("/");
     let name = page in PAGES ? page : "overview";
     // Without a session there is nothing to summarise, so the guide takes its place.
     if (name === "overview" && this.state.mode === "idle") name = "start";
-    const wanted = `${name}/${id}/${extra}/${this.privacy}`;
+    return { name, id, extra, wanted: `${name}/${id}/${extra}/${this.privacy}` };
+  }
+
+  /** Changes the address, but stays on the page that is already showing it. */
+  keepAddress(link) {
+    history.replaceState(null, "", link);
+    this.#shown = this.#place().wanted;
+  }
+
+  redraw() {
+    if (!this.state) return;
+    const { name, id, extra, wanted } = this.#place();
     if (wanted !== this.#shown) {
       const first = !this.#shown;
       this.#shown = wanted;

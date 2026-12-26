@@ -30,6 +30,7 @@ from threading import BoundedSemaphore, Lock, Timer
 from netscope.files import give_to_user
 
 TIMEOUT = 60
+_APP_PATH = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Wireshark.exe"
 MAX_OUTPUT = 20 * 1024 * 1024
 MAX_FILTER = 500
 _FOLLOW_LIMIT = 200_000  # bytes of a conversation shown at once
@@ -61,12 +62,31 @@ def check_filter(text: str) -> str:
     return text
 
 
+def _installed_folder() -> Path | None:
+    """Where Wireshark's own installer says it went, for people who chose another folder.
+
+    Only the part of the registry that needs administrator rights is read, so another
+    program cannot point NetScope to a fake.
+    """
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        found = winreg.QueryValue(winreg.HKEY_LOCAL_MACHINE, _APP_PATH)
+    except OSError:
+        return None
+    return Path(found.strip('"')).parent if found else None
+
+
 def _folders() -> Iterator[Path]:
     if chosen := os.environ.get("NETSCOPE_WIRESHARK"):
         yield Path(chosen)
     for name in ("ProgramFiles", "ProgramFiles(x86)"):
         if base := os.environ.get(name):
             yield Path(base) / "Wireshark"
+    if folder := _installed_folder():
+        yield folder
     if sys.platform == "darwin":
         yield Path("/Applications/Wireshark.app/Contents/MacOS")
     # Not `shutil.which`: on Windows it also looks in the current folder.

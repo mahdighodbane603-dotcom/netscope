@@ -124,7 +124,24 @@ Forged addresses cost an attacker nothing, so everything that grows with the num
 2,000 devices and 200,000 connections per session. Known rows keep counting after that. The live list holds
 500 alerts, and the least serious ones leave first, so a flood cannot hide a critical one.
 
+## Slow scans only count silence
+
+Counting all ports over hours would accuse every file server and every phone. Attempts without an answer are
+rare in normal traffic: in 25 minutes on a real home network there was not one. The memory for this is limited
+to 2,000 pairs, and a scan is reported once per 15 ports, not once per packet.
+
+## Wireshark in another folder
+
+Wireshark's installer lets people choose a folder and writes it into the registry. NetScope reads only the part
+of the registry that needs administrator rights, so another program cannot point it to a fake.
+
 ## Things that turned out differently
+
+- Saved packets were moved into place after TShark's closer look at the file. For that long, the Packets page
+  said that nothing was kept. A pause of 1.5 seconds in a browser test had hidden it. Now a session only counts
+  as finished when everything can be read.
+- A changed packet filter changed the address, and the next live update took that for a new page and rebuilt it.
+  This was found by running the browser tests on an overloaded computer.
 
 - A capture with 20,000 forged senders ran for more than 400 seconds without an end. Each save touched index
   pages all over a file that no longer fitted SQLite's 2 MB cache. A larger cache, sorted rows and a faster check

@@ -38,6 +38,11 @@ def syn(ts, dst, port, src=STRANGER, mac=STRANGER_MAC):
     return at(ts, lan(mac, src, NAS_MAC, dst) / TCP(sport=40000, dport=port, flags="S"))
 
 
+def handshake(ts, dst, port):
+    back = lan(NAS_MAC, dst, STRANGER_MAC, STRANGER) / TCP(sport=port, dport=40000, flags="SA")
+    return [syn(ts, dst, port), at(ts + 0.01, back)]
+
+
 def claim(ts, ip, mac):
     return at(ts, Ether(src=mac, dst="ff:ff:ff:ff:ff:ff") / ARP(op=2, hwsrc=mac, psrc=ip, pdst=ip))
 
@@ -91,6 +96,14 @@ CASES = {
     "network sweep": (
         lambda: [syn(100 + n / 10, f"192.168.1.{100 + n}", 445) for n in range(30)],
         ["Network sweep on port 445"],
+    ),
+    "slow port scan over hours": (
+        lambda: [syn(100 + n * 700, NAS, 20 + n) for n in range(17)],
+        [f"Slow port scan against {NAS}"],
+    ),
+    "using many services of a server over hours": (
+        lambda: [p for n in range(40) for p in handshake(100 + n * 300, NAS, 20 + n)],
+        [],
     ),
     "browsing many websites": (
         lambda: [syn(100 + n / 10, f"198.51.100.{n}", 443) for n in range(30)],

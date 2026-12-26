@@ -12,7 +12,9 @@ const ACTIVE = new Set(["running", "waiting"]);
 const EXAMPLES = ["What used the most bandwidth today?", "Which device looks most suspicious, and why?", "Which names could not be found?"];
 const POLL_EVERY = 1000;
 
-export function assistant(app) {
+/** About the current session, or about the stored one with the number `id`. */
+export function assistant(app, id = "") {
+  const fixed = /^\d+$/.test(id) ? Number(id) : 0;
   let session = null;
   let ready = false;
   let timer = 0;
@@ -97,22 +99,45 @@ export function assistant(app) {
   }
 
   const none = h("section", { class: "panel", hidden: true });
+  const about = h("p", { hidden: true });
   const element = h("div", { class: "stack" },
-    head("Assistant", "Optional AI that explains what NetScope recorded. It can only read stored data. Answers can be wrong, so check the data below each one."),
-    none, setup, controls, runs);
-  readStatus();
+    head("Assistant", "Optional AI that explains what NetScope recorded. It can only read stored data. Answers can be wrong, so check the data below each one.",
+      fixed > 0 && h("a", { class: "button", href: `#/history/${fixed}` }, "Back to the session")),
+    about, none, setup, controls, runs);
+  if (fixed) loadStored();
+  else readStatus();
+
+  const show = (devices) => reconcile(device, [...devices].sort((a, b) => deviceName(a).localeCompare(deviceName(b))), (d) => d.mac,
+    (d) => h("option", { value: d.mac }),
+    (option, d) => setText(option, `${deviceName(d)}${d.ips.length ? ` (${d.ips[0]})` : ""}`));
+
+  async function loadStored() {
+    const query = { privacy: app.privacy };
+    try {
+      const [stored, devices] = await Promise.all([request("GET", `/sessions/${fixed}`, { query }), request("GET", `/sessions/${fixed}/devices`, { query })]);
+      setEmpty(none, null);
+      session = fixed;
+      about.replaceChildren("About an earlier session: ", h("strong", {}, stored.source), `, ${format.date(stored.started_at)}`);
+      about.hidden = false;
+      show(devices);
+      load();
+      readStatus();
+    } catch (error) {
+      setup.hidden = true;
+      setEmpty(none, { title: "This session could not be loaded", text: error.message, actions: [["Try again", loadStored], ["See all sessions", "#/history"]], failed: true });
+    }
+  }
 
   return {
     element,
     update(state) {
+      if (fixed) return;
       const idle = state.mode === "idle";
       setEmpty(none, idle ? whyEmpty(state) : null);
       runs.hidden = idle;
       controls.hidden = idle || !ready;
       if (idle) return;
-      reconcile(device, [...state.devices].sort((a, b) => deviceName(a).localeCompare(deviceName(b))), (d) => d.mac,
-        (d) => h("option", { value: d.mac }),
-        (option, d) => setText(option, `${deviceName(d)}${d.ips.length ? ` (${d.ips[0]})` : ""}`));
+      show(state.devices);
       if (state.session_id === session) return;
       session = state.session_id;
       runs.replaceChildren();

@@ -66,6 +66,29 @@ def test_dns_query_and_nxdomain():
     assert p.dns.is_nxdomain and p.dns.qtype == "AAAA"
 
 
+def test_dns_over_tcp():
+    port = IP() / TCP(sport=5000, dport=53, flags="PA")
+    query = bytes(DNS(rd=1, qd=DNSQR(qname="big.example", qtype="TXT")))
+    with_length = len(query).to_bytes(2) + query
+    for payload in (with_length, query, with_length + with_length):
+        p = parse(ETH / port / payload)
+        assert (p.dns.name, p.dns.qtype, p.dns.is_response) == ("big.example", "TXT", False)
+    # An answer that continues in the next segment.
+    answer = bytes(
+        DNS(qr=1, qd=DNSQR(qname="a.example"), an=DNSRR(rrname="a.example", rdata="1.2.3.4"))
+    )
+    p = parse(ETH / IP() / TCP(sport=53, dport=5000) / ((9000).to_bytes(2) + answer))
+    assert p.dns.is_response and p.dns.addresses == ("1.2.3.4",)
+
+
+def test_the_middle_of_a_long_dns_answer_is_not_a_message():
+    rng = random.Random(7)
+    port = ETH / IP() / TCP(sport=53, dport=5000)
+    for _ in range(300):
+        assert parse(port / rng.randbytes(200)).dns is None
+    assert parse(port / b"\x00").dns is None and parse(port).dns is None
+
+
 def test_dns_response_with_compressed_answer():
     message = DNS(qr=1, qd=DNSQR(qname="a.example"), an=DNSRR(rrname="a.example", rdata="1.2.3.4"))
     assert decode_dns(bytes(message)).name == "a.example"

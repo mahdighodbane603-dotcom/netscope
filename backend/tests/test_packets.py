@@ -4,7 +4,9 @@ program and are skipped where Wireshark is not installed."""
 import io
 import os
 import subprocess
+import sys
 import time
+from threading import Event
 
 import pytest
 from scapy.layers.dns import DNS, DNSQR
@@ -96,6 +98,20 @@ class TestApi:
         client.post("/api/sessions/current/stop")
         assert client.delete(f"/api/sessions/{number}").status_code == 204
         assert list((client.app.state.data_dir / "captures").iterdir()) == []
+
+    def test_kept_packets_are_there_as_soon_as_the_file_is_read(
+        self, client, conversation, monkeypatch
+    ):
+        """The closer look that follows can take long, and must not hold them back."""
+        release = Event()
+        monkeypatch.setattr(
+            client.app.state.manager, "_save_protocols", lambda *_: release.wait(20)
+        )
+        try:
+            number = self.upload(client, conversation)
+            assert client.get(f"/api/sessions/{number}/packet-file").json()["kept"] is True
+        finally:
+            release.set()
 
     def test_deleting_only_the_packets(self, client, conversation):
         number = self.upload(client, conversation)
@@ -210,6 +226,30 @@ class TestArguments:
             monkeypatch.delenv(name, raising=False)
         found = wireshark.find_program("tshark")
         assert found is None or found.parent != tmp_path
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="only Windows has a registry")
+    def test_another_folder_chosen_in_the_installer(self, tmp_path, monkeypatch):
+        import winreg
+
+        for name in ("NETSCOPE_WIRESHARK", "ProgramFiles", "ProgramFiles(x86)", "PATH"):
+            monkeypatch.delenv(name, raising=False)
+        (tmp_path / "tshark.exe").touch()
+        asked = []
+
+        def look(root, key):
+            asked.append((root, key))
+            return str(tmp_path / "Wireshark.exe")
+
+        monkeypatch.setattr(winreg, "QueryValue", look)
+        assert wireshark.find_program("tshark") == tmp_path / "tshark.exe"
+        # Everyone can write to the other part of the registry, so it is not asked.
+        assert asked == [(winreg.HKEY_LOCAL_MACHINE, wireshark._APP_PATH)]
+
+        def missing(root, key):
+            raise FileNotFoundError
+
+        monkeypatch.setattr(winreg, "QueryValue", missing)
+        assert wireshark.find_program("tshark") is None
 
     def test_forged_description_is_refused(self):
         with pytest.raises(WiresharkError):

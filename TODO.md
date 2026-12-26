@@ -5,8 +5,6 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
 
 ## Open
 
-- [ ] **macOS, second half.** All tests except those in the browser pass there with Python 3.11. The browser tests
-      and `start.sh` have not run yet: GitHub had no free macOS computer for them. They run with every push.
 - [ ] **Claude as the cloud model.** There is no API key in `.env`. The requests run through Anthropic's real
       library against a pretend server; no answer from Claude itself has been seen.
 - [ ] **Screen readers (manual).** The automatic checks pass, but nobody has tried it with NVDA, Narrator or
@@ -25,7 +23,16 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
       all tests on Ubuntu with Python 3.11 and 3.13, the browser tests, and `start.sh` in demo mode and with a real
       capture as root. All passed. WSL could not be used: the development computer has no distribution, and
       virtualization is switched off, which takes administrator rights and a restart to change.
-- [x] **Tests on GitHub.** The same run passed on Windows with both Python versions, browser tests included.
+- [x] **macOS.** The same on macOS, in a [second run](https://github.com/mahdighodbane603-dotcom/netscope/actions/runs/52014881912),
+      because GitHub had no free Mac the first time. All passed.
+- [x] **Tests on GitHub.** Both runs passed on Windows. In the second run one browser test failed on Ubuntu that had
+      passed before. On an overloaded computer several tests failed now and then. One reason was a real mistake in
+      the app (a changed packet filter rebuilt the page), the others were in the tests. After the fixes, four runs
+      in a row with 11 browsers at once passed.
+- [x] **Wireshark installed by its own installer, in a folder of the user's choice.** Found, packets listed with a
+      filter, and "Open in Wireshark" opened the right file with the right filter.
+- [x] **Slow scans.** Capture files over three hours, with a harmless look-alike that uses 40 ports and gets
+      answers. In 25 minutes of real traffic there was no unanswered attempt at all.
 - [x] **Git identity.** All commits have the author mahdi, also in `LICENSE`. Checked with `git log`.
 - [x] **Scanning a real network.** A scan of the own home network found 6 devices in 5 seconds. They were the same 6
       that an earlier scan had stored, and matched Windows' neighbour table (5 reachable devices and this

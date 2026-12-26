@@ -6,15 +6,16 @@
 - **Version 0.2:** new design and guided start, Wireshark tools, health score, device profiles, learned behaviour,
   own rules, muting, notifications, world map, encryption check, comparison, export and PDF report
 
+- **Version 0.3:** slow scans, DNS over TCP, the assistant for earlier sessions, Wireshark in any folder
+
 ## Next
 
 1. **Measure the detections on public capture files** with known attacks, and publish the hit and miss rates.
-2. **Use the assistant on stored sessions.** The API can already do it; the History page has no button yet.
-3. **Detect slow scans** over hours, using the database.
+2. **Notice UDP scans,** using the "port unreachable" messages that come back.
+3. **Remember slow scans across sessions,** using the database.
 
 ## Later, if it proves useful
 
-- DNS over TCP
 - Regular background capture with a daily summary
 - More speed for very busy networks, by reading packets in a second process
 

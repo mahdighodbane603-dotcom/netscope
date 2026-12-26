@@ -332,6 +332,11 @@ class TestAgents:
         assert lookup["detail"]["data"] == 1
         assert lookup["detail"]["rows"][0][0] == "family-nas"
 
+    def test_chat_about_a_stored_session_knows_when_it_was(self, world):
+        model = MockModel(Reply("Nothing [1]"))
+        world.run(model, "chat", "What happened?")
+        assert "The session on screen has ended. It was recorded from 20" in str(model.requests[0])
+
     def test_chat_remembers_earlier_questions(self, world):
         world.run(MockModel(Reply("The NAS.")), "chat", "Who is busiest?")
         model = MockModel(Reply("Yes."))

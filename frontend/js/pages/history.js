@@ -90,6 +90,7 @@ export function storedSession(app, id) {
       head(session.source, `${MODES[session.mode]}, ${session.status}. ${traffic}${session.error ? ` ${session.error}` : ""}`,
         back, file.kept && h("a", { class: "button", href: packetsLink(id) }, "Inspect packets"),
         session.packets > 0 && h("a", { class: "button", href: `#/map/${id}` }, "World map"), session.packets > 0 && h("a", { class: "button", href: `#/encryption/${id}` }, "Encryption"),
+        h("a", { class: "button", href: `#/assistant/${id}` }, "Ask the assistant"),
         h("button", { class: "button", type: "button", onclick: () => app.exportSession(id) }, icon("download"), "Export"), h("button", { class: "button danger", type: "button", onclick: () => app.deleteSession(id, () => { location.hash = "#/history"; }) }, "Delete")),
       score.element,
       h("h2", {}, format.plural(session.alerts, "alert")),

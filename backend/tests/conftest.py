@@ -1,3 +1,4 @@
+import os
 import time
 
 import pytest
@@ -11,6 +12,14 @@ from netscope.models import RawFrame
 from netscope.sources import live
 
 TOKEN = "test-token"
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_logreport(report):
+    """On GitHub, shows a failure on the page of the run, where no login is needed."""
+    if report.failed and "GITHUB_ACTIONS" in os.environ and "PYTEST_XDIST_WORKER" not in os.environ:
+        text = report.longreprtext[-1500:].replace("%", "%25").replace("\n", "%0A")
+        print(f"\n::error file={report.location[0]},title={report.nodeid}::{text}", flush=True)
 
 
 @pytest.fixture

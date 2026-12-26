@@ -101,7 +101,7 @@ function createInspector(app, session, firstFilter, file, system) {
   const apply = (text) => {
     input.value = text;
     offset = 0;
-    history.replaceState(null, "", packetsLink(session, text));
+    app.keepAddress(packetsLink(session, text));
     load();
   };
 

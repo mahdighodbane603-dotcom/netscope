@@ -136,7 +136,7 @@ def report(run: Run) -> str:
 
 
 def chat(run: Run) -> str:
-    parts = [f"Now it is {datetime.now():%A %Y-%m-%d %H:%M}."]
+    parts = [f"Now it is {datetime.now():%A %Y-%m-%d %H:%M}. {run.recorded}".strip()]
     if run.earlier:
         history = [{"question": question, "answer": answer} for question, answer in run.earlier]
         parts.append(f"Earlier in this conversation:\n{_untrusted(history)}")

@@ -16,6 +16,12 @@ class Thresholds:
     scan_ports: int = 15  # distinct ports on one host
     scan_hosts: int = 20  # distinct local hosts on one port
 
+    # Slow scan: somebody who avoids the limits above. Over hours normal devices also use
+    # many ports, so only attempts that nobody answered count.
+    slow_scan_window: float = 6 * 3600
+    slow_scan_ports: int = 15
+    slow_scan_hosts: int = 20
+
     # Traffic spike: compared with the recent median, which one burst cannot skew.
     spike_bin_seconds: int = 5
     spike_history_bins: int = 60  # five minutes of context

@@ -1,5 +1,7 @@
 """Drives the dashboard in the installed Chrome or Edge: `pytest -m e2e`."""
 
+import contextlib
+import os
 import re
 import socket
 import subprocess
@@ -30,11 +32,23 @@ def wait_for_port(port):
     pytest.fail("The server did not start")
 
 
+_worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+_ports = iter(range(20_000 + _worker * 200, 20_200 + _worker * 200))
+
+
+def free_port():
+    """Each test process has its own range. Asking the system for any free port is not
+    enough, because another program can get the same one before the server uses it."""
+    for port in _ports:
+        with socket.socket() as s, contextlib.suppress(OSError):
+            s.bind(("127.0.0.1", port))
+            return port
+    pytest.fail("No free port")
+
+
 def serve(data_dir, *options):
     """Starts the real program, exactly as a user would, and yields its link."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     command = [
         sys.executable, "-m", "netscope", *options, "--no-browser", "--port", str(port),
         "--data-dir", str(data_dir),
@@ -273,7 +287,7 @@ def test_bandwidth_chart_is_drawn_and_readable(page):
     assert page.locator(".chart svg > path").count() == 4
     assert page.locator(".chart svg > line").count() == 5
     assert "bit/s" in page.locator(".chart svg").text_content()
-    assert page.locator(".chart .marker").count() >= 5
+    page.locator(".chart .marker").nth(4).wait_for()
     page.locator(".chart").focus()
     page.keyboard.press("ArrowLeft")
     assert "Download" in page.locator(".tip").inner_text()
@@ -366,7 +380,6 @@ def test_look_inside_packets(empty_page, tmp_path, has_tshark):
     page.locator("#keep-file").check()
     page.locator("#pcap-file").set_input_files(path)
     page.get_by_text("Capture file, finished").wait_for(timeout=20_000)
-    page.wait_for_timeout(1500)
     open_view(page, "connections")
     page.get_by_role("link", name="Packets between 10.0.0.5 and 10.0.0.9").first.click()
     page.get_by_role("button", name="Packet 4").wait_for()
@@ -383,7 +396,15 @@ def test_look_inside_packets(empty_page, tmp_path, has_tshark):
     page.get_by_text("The filter is not valid").wait_for()
     page.get_by_role("button", name="DNS", exact=True).click()
     page.get_by_role("button", name="Packet 6").wait_for()
+    page.locator(".packets tbody tr").nth(1).wait_for(state="detached")
     assert page.locator(".packets tbody tr").count() == 1
+    # A changed filter is not a new page: updates from the server must not rebuild it.
+    page.evaluate("document.querySelector('.packets').dataset.same = 'yes'")
+    page.get_by_role("button", name="Packet 6").focus()
+    page.evaluate("dispatchEvent(new HashChangeEvent('hashchange'))")
+    page.wait_for_timeout(1500)
+    assert page.locator(".packets[data-same]").count() == 1
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Packet 6"
     page.get_by_role("button", name="Delete them now").click()
     page.get_by_role("button", name="Delete packets").click()
     page.get_by_text("were not saved").wait_for()
@@ -405,20 +426,20 @@ class TestJudging:
             yield page
 
     def test_score_explains_itself_and_follows_decisions(self, page):
-        score = page.locator(".score strong")
-        before = int(score.inner_text())
-        points = [int(t[1:]) for t in page.locator(".reasons li:not(.fine) b").all_inner_texts()]
-        assert before == 100 - sum(points)
+        page.locator(".reasons a", has_text="critical").wait_for()
+        score, points = page.evaluate(  # both at once, because the demo goes on
+            "[document.querySelector('.score strong').textContent, "
+            "[...document.querySelectorAll('.reasons li:not(.fine) b')].map((b) => b.textContent)]"
+        )
+        assert int(score) == 100 - sum(int(text[1:]) for text in points)
         page.locator(".reasons a", has_text="critical").click()
         alert = page.locator(".alert.critical").first
         alert.locator("summary").click()
         alert.get_by_role("button", name="False alarm").click()
         alert.locator(".tag", has_text="False alarm").wait_for()
         open_view(page, "overview")
-        page.wait_for_function(
-            "n => Number(document.querySelector('.score strong').textContent) === n",
-            arg=before + 30,
-        )
+        page.locator(".reasons a").first.wait_for()
+        page.locator(".reasons a", has_text="critical").wait_for(state="detached")
         open_view(page, "rules")
         page.get_by_text("Two devices claim").wait_for()
         page.get_by_role("button", name=re.compile("Report again: Two devices")).click()
@@ -581,9 +602,7 @@ class TestAssistant:
         )
         app.state.agents._connect = lambda _: model
         app.state.manager.start_demo()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = free_port()
         server = uvicorn.Server(
             uvicorn.Config(
                 app,
@@ -624,6 +643,23 @@ class TestAssistant:
         page.get_by_role("heading", name="Assistant").wait_for()
         page.wait_for_timeout(1000)
         assert page.locator(".run").count() == 0
+
+    def test_question_about_an_earlier_session(self, assistant):
+        page, model = assistant
+        page.get_by_role("button", name="Stop").click()
+        page.get_by_role("button", name="Stop").wait_for(state="hidden")
+        page.evaluate("location.hash = '#/history/1'")
+        page.get_by_role("link", name="Ask the assistant").click()
+        page.get_by_text("About an earlier session").wait_for()
+        assert page.locator("#device option").count() > 5
+        page.get_by_role("textbox", name="Question").fill("Who was busiest?")
+        page.get_by_role("button", name="Ask", exact=True).click()
+        page.get_by_role("heading", name="Busiest", exact=True).wait_for()
+        assert "The session on screen has ended" in str(model.requests[0])
+        page.get_by_role("link", name="Back to the session").click()
+        page.get_by_role("link", name="Ask the assistant").wait_for()
+        page.evaluate("location.hash = '#/assistant/99'")
+        page.get_by_text("This session could not be loaded").wait_for()
 
     def test_cloud_text_is_shown_before_it_is_sent(self, assistant):
         page, model = assistant

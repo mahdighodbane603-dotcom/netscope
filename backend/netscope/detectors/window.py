@@ -24,6 +24,15 @@ class SlidingSet:
                 break
             del self._items[oldest]
 
+    def discard(self, item: Hashable) -> None:
+        self._items.pop(item, None)
+
+    @property
+    def span(self) -> float:
+        """Seconds between the oldest and the newest item."""
+        times = list(self._items.values())
+        return times[-1] - times[0] if times else 0
+
     def __len__(self) -> int:
         return len(self._items)
 
@@ -53,6 +62,15 @@ class WindowedGroups:
             self._groups.move_to_end(group)
         members.add(item, ts)
         return members
+
+    def discard(self, group: Hashable, item: Hashable) -> None:
+        if (members := self._groups.get(group)) is not None:
+            members.discard(item)
+            if not members:
+                del self._groups[group]
+
+    def drop(self, group: Hashable) -> None:
+        self._groups.pop(group, None)
 
     def __len__(self) -> int:
         return len(self._groups)

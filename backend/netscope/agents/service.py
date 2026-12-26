@@ -10,6 +10,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from threading import Condition, Lock, Thread
 
@@ -67,6 +68,17 @@ class Run:
         self._cancelled = False
 
     # -- used by the agents ------------------------------------------------------
+
+    @property
+    def recorded(self) -> str:
+        """Says when an ended session took place, or "now" and "today" would mislead the model."""
+        session = self._repository.session(self.session_id) or {}
+        if not session.get("ended_at"):
+            return ""
+        first = session["first_packet_at"] or session["started_at"]
+        last = session["last_packet_at"] or session["ended_at"]
+        start, end = (f"{datetime.fromtimestamp(t):%Y-%m-%d %H:%M}" for t in (first, last))
+        return f"The session on screen has ended. It was recorded from {start} to {end}."
 
     def lookup(self, name: str, arguments: dict, *, widen: bool = False) -> Table:
         """`widen` is for searches the model chose itself, see Lookups.run."""

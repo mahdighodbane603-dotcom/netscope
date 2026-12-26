@@ -48,7 +48,9 @@ class Session:
         analyzer: Analyzer,
         source: Source | None = None,
         cleanup: Callable[[Session], None] | None = None,
+        settle: Callable[[Session, str], None] | None = None,
     ) -> None:
+        """`settle` runs before the session counts as over, `cleanup` after that."""
         self.id = 0
         self.mode, self.label = mode, label
         self.analyzer = analyzer
@@ -58,7 +60,7 @@ class Session:
         self.status = "running" if source else "ready"
         self.error = ""
         self._stop = Event()
-        self._source, self._cleanup = source, cleanup
+        self._source, self._cleanup, self._settle = source, cleanup, settle
         self._thread = Thread(target=self._run, name=f"netscope-{mode}", daemon=True)
 
     def start(self) -> None:
@@ -84,6 +86,7 @@ class Session:
             self.recorder.save(self)
 
     def _run(self) -> None:
+        status = "error"
         try:
             for batch in self._source(self):
                 with self.lock:
@@ -95,16 +98,19 @@ class Session:
                     break
                 if self.recorder:
                     self.recorder.save_if_due(self)
-            self.status = "stopped" if self._stop.is_set() else "finished"
+            status = "stopped" if self._stop.is_set() else "finished"
         except (PcapError, live.CaptureError) as error:
-            self.status, self.error = "error", str(error)
+            self.error = str(error)
         except Exception:
             log.exception("The %s session failed", self.mode)
-            self.status = "error"
             self.error = "Something went wrong while analysing. See the terminal for details."
         finally:
             if self.packets:
                 self.packets.close()
+            if self._settle:
+                self._settle(self, status)
+            self.save()
+            self.status = status  # only now, because everything can be read from here on
             self.save()
             if self._cleanup:
                 self._cleanup(self)
@@ -155,15 +161,22 @@ class SessionManager:
                 yield batch
                 time.sleep(0)  # let the dashboard read progress in between
 
+        def settle(session: Session, status: str) -> None:
+            if keep_packets and status != "error":
+                try:
+                    self._captures.adopt(session.id, path)
+                except OSError:
+                    log.exception("Could not keep the packets")
+
         def cleanup(session: Session) -> None:
-            if session.status == "finished":
-                self._save_protocols(session.id, path)
-            if keep_packets and session.status != "error":
-                self._captures.adopt(session.id, path)
+            if session.status == "finished":  # can take a while with a large file
+                self._save_protocols(session.id, self._captures.path(session.id) or path)
             path.unlink(missing_ok=True)
 
         return self._switch(
-            lambda: Session("pcap", name, self._analyzer("pcap", keep_all=True), source, cleanup)
+            lambda: Session(
+                "pcap", name, self._analyzer("pcap", keep_all=True), source, cleanup, settle
+            )
         )
 
     def start_live(self, interface_id: str, keep_packets: bool = False) -> int:

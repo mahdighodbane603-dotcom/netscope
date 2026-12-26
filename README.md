@@ -40,7 +40,8 @@ could be a harmless cause, and what to do next**.
 
 **Stay in control**
 - **Privacy mask** that replaces addresses and names, for screenshots and recordings.
-- **Optional AI assistant**, off by default. It can only read, shows its data, and works with a local model.
+- **Optional AI assistant**, off by default, for the current and for earlier sessions. It can only read, shows
+  its data, and works with a local model.
 - **Demo mode** with an invented home network that triggers the alerts.
 - Light and dark, phone to 4K screen, usable with the keyboard alone.
 
@@ -304,7 +305,8 @@ Speed was measured on a laptop with 12 processor threads.
 - Encrypted DNS is recognised by its port or a list of known providers. The names inside stay invisible.
 - The map shows where an address is **registered**, which is not always where the server stands.
 - Server names in QUIC (HTTP/3) and with Encrypted Client Hello stay hidden.
-- Slow scans, UDP scans and scans without SYN packets are not noticed. A copied MAC address is not either.
+- Slow scans are only noticed while one session runs, and if the attempts stay unanswered. UDP scans, scans
+  without SYN packets and a copied MAC address are not noticed.
 - The limits were tuned on synthetic traffic, not on a large collection of real attacks.
 - Above roughly 35,000 packets per second it cannot keep up with live traffic.
 - Data on disk is not encrypted. It is as safe as your user account.

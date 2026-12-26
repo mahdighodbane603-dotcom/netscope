@@ -79,8 +79,35 @@ class TestPortScan:
         ports = range(T.scan_ports - 1)
         assert run(PortScanDetector(T), [syn(i * 0.1, port=i + 1) for i in ports]) == []
 
-    def test_same_ports_spread_over_time_are_quiet(self):
-        assert run(PortScanDetector(T), [syn(i * 5, port=i + 1) for i in range(40)]) == []
+    def test_a_slow_scan_is_found_once(self):
+        alerts = run(PortScanDetector(T), [syn(i * 600, port=i + 1) for i in range(16)])
+        assert [a.title for a in alerts] == [f"Slow port scan against {LAPTOP}"]
+        assert alerts[0].severity == Severity.MEDIUM
+        assert "within 2.3 hours" in alerts[0].summary
+
+    def test_answered_ports_spread_over_time_are_quiet(self):
+        packets = []
+        for i in range(60):
+            packets.append(syn(i * 60, port=i + 1))
+            answer = syn(i * 60 + 0.01, src=LAPTOP, dst=ATTACKER, ack=True)
+            answer.src_port, answer.dst_port = i + 1, 40000
+            packets.append(answer)
+        assert run(PortScanDetector(T), packets) == []
+
+    def test_too_slow_or_too_few_is_quiet(self):
+        assert run(PortScanDetector(T), [syn(i * 1800, port=i + 1) for i in range(40)]) == []
+        assert run(PortScanDetector(T), [syn(i * 60, port=i % 14) for i in range(200)]) == []
+
+    def test_a_fast_scan_is_not_reported_as_slow_too(self):
+        packets = [syn(i * 0.1, port=i + 1) for i in range(40)] + [syn(900, port=99)]
+        assert {a.key for a in run(PortScanDetector(T), packets)} == {
+            f"port_scan:{ATTACKER}:{LAPTOP}"
+        }
+
+    def test_a_slow_sweep(self):
+        packets = [syn(i * 300, dst=f"192.168.1.{i + 1}", port=445) for i in range(25)]
+        alerts = run(PortScanDetector(T), packets)
+        assert [a.title for a in alerts] == ["Slow network sweep on port 445"]
 
     def test_many_connections_to_one_port_are_quiet(self):
         assert run(PortScanDetector(T), [syn(i * 0.01, port=443) for i in range(500)]) == []

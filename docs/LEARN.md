@@ -56,10 +56,16 @@ NetScope counts these attempts per sender. It raises an alert when one device tr
 Normal programs use a few doors, not dozens. The second rule only counts devices on your own network,
 because a web browser contacts many internet servers on port 443 all day.
 
-**Severity:** high.
+**The patient burglar:** someone who tries one door every few minutes stays below these limits. So NetScope
+also remembers for **6 hours** which attempts **nobody answered**. After 15 such ports on one device, or 20
+local devices on one port, it reports a **slow scan**. Counting only unanswered attempts matters: over hours
+normal devices use many ports too, but they get answers.
 
-**When it is wrong:** a scan that you or your antivirus started looks the same. A patient attacker who
-tries one port every few minutes stays below the limit. Scans that do not use SYN are not noticed.
+**Severity:** high, and medium for a slow scan.
+
+**When it is wrong:** a scan that you or your antivirus started looks the same. A program that keeps looking
+for a device that is switched off can look like a slow scan. Scans that do not use SYN are not noticed, and
+the memory for slow scans starts again with every session.
 
 ## 3. Traffic spike
 
