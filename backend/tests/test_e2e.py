@@ -524,8 +524,10 @@ class TestJudging:
         }""",
             rule,
         )
-        page.wait_for_function("() => told.length > 1", timeout=20_000)
-        assert "Told" in page.evaluate("told[1][0]")
+        # Several new alerts at once are summed up, with their titles in the text.
+        page.wait_for_function(
+            "() => told.slice(1).some((shown) => shown.join(' ').includes('Told'))", timeout=20_000
+        )
 
 
 def test_a_missing_map_can_be_asked_for_again(page):
