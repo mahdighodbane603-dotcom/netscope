@@ -19,9 +19,6 @@ from netscope.redact import Redactor
 
 ROWS = 20
 _TEXT = 160  # longer values are cut before they reach a model
-_GATEWAY_NOTE = (
-    "The gateway (router) is listed last: its total is mostly traffic it passes on for the others."
-)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f]")
 _SEVERITIES = {"critical": 0, "high": 1, "medium": 2, "info": 3}
 
@@ -176,24 +173,27 @@ class Lookups:
                 "max(role) AS role, ips, "
                 "sum(bytes_sent) AS sent, sum(bytes_received) AS received FROM session_devices "
                 f"WHERE {scope.where} GROUP BY mac "
-                "ORDER BY max(role) = 'gateway', sent + received DESC",
+                "ORDER BY sent + received DESC",
                 scope.parameters,
             )
+            # The router passes on the traffic of all others, so it would always win.
+            devices = [row for row in rows if row["role"] != "gateway"]
             found = _Rows([
-                ("Device", "name"), ("Maker", "vendor"), ("Role", "role"), ("IP address", "ip"),
+                ("Device", "name"), ("Maker", "vendor"), ("IP address", "ip"),
                 ("Total", "size"), ("Sent", "size"), ("Received", "size"),
             ])  # fmt: skip
-            for row in rows[:ROWS]:
+            for row in devices[:ROWS]:
                 found.rows.append([
-                    row["name"] or "", row["vendor"], row["role"],
+                    row["name"] or "", row["vendor"],
                     ", ".join(json.loads(row["ips"])[:2]),
                     _size(row["sent"] + row["received"]), _size(row["sent"]),
                     _size(row["received"]),
                 ])  # fmt: skip
             note = scope.note
-            if any(row["role"] == "gateway" for row in rows):
-                note = f"{_GATEWAY_NOTE} {note}".strip()
-            return self._table(f"Traffic per device, {scope.title}", found, len(rows), note)
+            if len(devices) < len(rows):
+                note = f"The router is left out: it only passes on traffic of others. {note}"
+            title = f"Traffic per device, {scope.title}"
+            return self._table(title, found, len(devices), note.strip())
 
         column = {"service": "service", "destination": "server_ip"}[wanted.group_by]
         rows = self._db.query(
@@ -276,6 +276,9 @@ class Lookups:
 
     def _dns_lookups(self, wanted: DnsLookups) -> Table:
         scope = self._scope(wanted.period)
+        count = "SELECT count(*) AS n, count(CASE WHEN failures > 0 THEN 1 END) AS failed "
+        count += "FROM dns_records WHERE "
+        everything = self._db.query(count + scope.where, scope.parameters)[0]
         self._narrow(scope, wanted.search, ("client_ip",), "name")
         order = {
             "most_lookups": "queries", "most_failures": "failures", "most_recent": "last_seen"
@@ -285,9 +288,7 @@ class Lookups:
             f"ORDER BY {order[wanted.sort]} DESC, id LIMIT {ROWS}",
             scope.parameters,
         )
-        total = self._db.query(
-            f"SELECT count(*) AS n FROM dns_records WHERE {scope.where}", scope.parameters
-        )[0]["n"]
+        total = self._db.query(count + scope.where, scope.parameters)[0]["n"]
         names = self._names()
         found = _Rows([
             ("Name", "name"), ("Type", "type"), ("Asked by", "ip"), ("Device", "name"),
@@ -299,7 +300,14 @@ class Lookups:
                 row["queries"], row["failures"], _when(row["last_seen"]),
             ])  # fmt: skip
         title = _searched("DNS lookups", wanted.search) + f", {scope.title}"
-        return self._table(title, found, total, scope.note)
+        # Said in words, because the failed ones can be outside the rows shown.
+        note = (
+            f"In all lookups of {scope.title}, {everything['failed']} of {everything['n']} "
+            "entries had a name that did not exist."
+        )
+        if everything["failed"] and (wanted.search or wanted.sort != "most_failures"):
+            note += " To see them, sort by most_failures without a search."
+        return self._table(title, found, total, f"{note} {scope.note}".strip())
 
     def _alerts(self, wanted: Alerts) -> Table:
         scope = self._scope(wanted.period)

@@ -190,14 +190,21 @@ class TestLookups:
 
     def test_top_devices_are_sorted_and_readable(self, data):
         table = data.run("top_traffic", {"group_by": "device"})
-        assert table.rows[0] == ["family-nas", "Acme", "", NAS, "4.9 MB", "900 kB", "4 MB"]
+        assert table.rows[0] == ["family-nas", "Acme", NAS, "4.9 MB", "900 kB", "4 MB"]
 
-    def test_the_router_does_not_count_as_the_busiest_device(self, world, data):
+    def test_the_router_is_left_out_of_the_busiest_devices(self, world, data):
         with world.repository._db.transaction() as tx:
             tx.execute("UPDATE session_devices SET role = 'gateway' WHERE mac = ?", (NAS_MAC,))
         table = data.run("top_traffic", {"group_by": "device"})
-        assert [row[0] for row in table.rows] == ["alex-laptop", "family-nas"]
-        assert "passes on for the others" in table.note
+        assert [row[0] for row in table.rows] == ["alex-laptop"]
+        assert "router is left out" in table.note
+
+    def test_failed_names_are_mentioned_even_when_a_search_hides_them(self, data):
+        hidden = data.run("dns_lookups", {"search": "nothing-like-this"})
+        assert hidden.rows == []
+        assert "1 of 1 entries had a name that did not exist" in hidden.note
+        assert "without a search" in hidden.note
+        assert "without a search" not in data.run("dns_lookups", {"sort": "most_failures"}).note
 
     def test_shares_add_up_per_service(self, data):
         table = data.run("top_traffic", {"group_by": "service"})
@@ -328,6 +335,12 @@ class TestAgents:
         assert run["status"] == "failed"
         assert run["error"] == "Ollama is not running on this computer."
         assert world.run(MockModel(Reply("")), "report")["status"] == "failed"
+
+    def test_a_local_model_that_skips_the_lookups_gets_one_more_chance(self, world):
+        model = MockModel(Reply("I cannot know."), wants("devices"), Reply("Two devices. [1]"))
+        run = world.run(model, "chat", "Which devices are there?")
+        assert (run["answer"], run["note"]) == ("Two devices. [1]", "")
+        assert "call a lookup" in model.requests[1]["texts"][-1]
 
     def test_only_one_agent_works_at_a_time(self, world):
         service, run_id = world.start(MockModel(cloud=True), "report")

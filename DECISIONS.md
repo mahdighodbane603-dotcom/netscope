@@ -82,6 +82,12 @@ masked runs of the assistant never contain real names in the first place.
 
 ## Things that turned out differently
 
+- The first recommended local model, `qwen3:4b`, always thinks out loud and ran into the time limit.
+  `qwen3:4b-instruct` answers directly. Answers now also have a length limit.
+- A real model showed problems the mock model could not. It named the router as the biggest user, ignored a
+  note about it, answered without looking anything up, and repeated an example from its instructions as a
+  fact. Where possible the fix is in the code or the data, not in a longer instruction: the router is left
+  out of that table, and a local model that skips the lookups is asked once more.
 - Scapy keeps a damaged capture file open. On Windows it could then not be deleted, so NetScope now opens
   the file itself.
 - The newest step of the bandwidth chart was always incomplete and looked like a drop. It is left out now.

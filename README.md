@@ -66,7 +66,7 @@ Copy `.env.example` to `.env` and choose one. Everything else works the same wit
 | Setting | `NETSCOPE_AI=ollama` | `NETSCOPE_AI=claude` |
 | You need | [Ollama](https://ollama.com) and `ollama pull qwen3:4b-instruct` | Your own API key; requests cost money |
 | Where data goes | Nowhere | To Anthropic, after you have seen and approved each text |
-| Quality | Depends on the model; small ones make mistakes | Better answers |
+| Quality | Depends on the model; small ones make mistakes | Not tried yet with a real key |
 
 ## How it works
 
@@ -217,7 +217,11 @@ Most columns are shown. The full schema with indexes is in
 - The built-in list of country domains such as `co.uk` is short, so some domains are grouped wrongly.
 - Very busy networks (above roughly 75,000 packets per second) are too much for it.
 - Data on disk is not encrypted. It is as safe as your user account.
-- AI answers can be wrong. NetScope checks citations and addresses, not the reasoning.
+- **AI answers can be wrong.** NetScope checks citations and addresses, not the reasoning. In trials with
+  the 4-billion-parameter local model, reports sometimes named the wrong device or called an unknown device
+  "known", and one follow-up question got a wrong answer although the data below it was right.
+- A local model needs time: 10 seconds to 3 minutes per answer on a laptop with a 4 GB graphics card.
+- Claude as the cloud model was only tested against a pretend server, not with a real key.
 
 [TODO.md](TODO.md) lists what has not been tested yet, and [ROADMAP.md](ROADMAP.md) what could come next.
 

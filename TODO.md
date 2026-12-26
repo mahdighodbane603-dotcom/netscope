@@ -19,6 +19,8 @@ Things that are open or not tested. Ideas for later are in [ROADMAP.md](ROADMAP.
       started there. The scan is tested with stand-ins for `ping` and the ARP table only.
 - [ ] **Claude as the cloud model.** No API key was available. The requests run through Anthropic's real
       library against a pretend server; no answer from Claude itself has been seen.
+- [ ] **Other local models.** Only `qwen3:4b-instruct` was tried, on demo data. Known problem: after a question
+      about another topic it can search too narrowly and then say that no lookups failed.
 - [ ] **Linux and macOS.** Only Windows 11 was used, including for `start.cmd`. `start.sh` has never run.
 - [ ] **Real attacks.** All detections were tested with invented traffic. A real live capture was only
       15 seconds of normal traffic, without alerts.

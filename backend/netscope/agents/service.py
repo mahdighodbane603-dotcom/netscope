@@ -57,6 +57,7 @@ class Run:
     ) -> None:
         self.session_id = session_id
         self.id, self.agent, self.subject, self.earlier = run_id, agent, subject, earlier
+        self.cloud = model.cloud
         self.lookups = 0
         self._repository, self._model, self._data = repository, model, data
         self._sources = [subject, *(text for pair in earlier for text in pair)]
