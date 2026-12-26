@@ -48,7 +48,7 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        cleaner = asyncio.create_task(_clean_regularly(repository, app.state.captures))
+        cleaner = asyncio.create_task(_clean_regularly(repository, app.state))
         yield
         cleaner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -101,10 +101,11 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
     return app
 
 
-async def _clean_regularly(repository: Repository, captures: CaptureStore) -> None:
+async def _clean_regularly(repository: Repository, state) -> None:
     while True:
         try:
-            await run_in_threadpool(routes.clean_up, repository, captures)
+            await run_in_threadpool(routes.clean_up, repository, state.captures)
+            await run_in_threadpool(state.manager.learn_again)
         except Exception:
-            log.exception("Could not delete old data")
+            log.exception("The hourly clean-up failed")
         await asyncio.sleep(_CLEANUP_EVERY)

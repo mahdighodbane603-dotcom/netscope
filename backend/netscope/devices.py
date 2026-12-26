@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from netscope.detectors import lan_identity
+from netscope.detectors.new_device import lan_identity
 from netscope.models import Device, Packet
 from netscope.netutil import is_device_mac, is_group_address, is_local, vendor_of
 
@@ -39,8 +39,9 @@ class DeviceRegistry:
         if sender:
             sender.bytes_sent += packet.length
             sender.last_seen = max(sender.last_seen, packet.ts)
-            if packet.dhcp_hostname:
-                sender.hostname = packet.dhcp_hostname
+            # The router can hand on names of others, but only DHCP tells its own.
+            if packet.device_name and (sender.mac != self.gateway_mac or not sender.hostname):
+                sender.hostname = packet.device_name
         receiver = self.devices.get(packet.dst_mac)
         if receiver:
             receiver.bytes_received += packet.length
@@ -56,7 +57,7 @@ class DeviceRegistry:
             if mac in self.remembered:
                 past = self.remembered[mac]
                 device.label, device.hostname = past.label, past.hostname
-                device.first_seen = past.first_seen
+                device.first_seen, device.trusted = past.first_seen, past.trusted
         device.last_seen = max(device.last_seen, ts)
         if ip and ip not in device.ips and len(device.ips) < _MAX_IPS:
             device.ips.append(ip)
@@ -71,6 +72,16 @@ class DeviceRegistry:
         device.role = "gateway"
         if not self.gateway_ip:
             self.gateway_ip = next((ip for ip in device.ips if ":" not in ip), "")
+
+    def name_of(self, mac: str) -> str:
+        """For alert texts."""
+        device = self.devices.get(mac)
+        if device is None:
+            return mac or "An unknown device"
+        return device.label or device.hostname or (device.ips[0] if device.ips else mac)
+
+    def is_gateway_mac(self, mac: str) -> bool:
+        return bool(mac) and mac == self.gateway_mac
 
     def is_gateway(self, ip: str) -> bool:
         return bool(ip) and ip == self.gateway_ip

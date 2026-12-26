@@ -157,16 +157,207 @@ Returns 200: list of [Alert](#alert)
 
 ### `PUT /api/sessions/{session_id}/alerts/{number}`
 
-Marks an alert as reviewed or open.
+Marks an alert as reviewed, open, or a false alarm that should not come back.
 
 | Parameter | Type | Default |
 | --- | --- | --- |
 | `number` | integer | required |
 | `session_id` | integer | required |
 
-Body: [AlertReview](#alertreview)
+Body: [AlertChange](#alertchange)
 
 Returns 204
+
+## Alerts
+
+### `POST /api/sessions/{session_id}/alerts/{number}/mute`
+
+Keeps recording the same activity, or every alert of this kind, without reporting it.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `number` | integer (≥ 1) | required |
+| `session_id` | integer | required |
+
+Body: [Mute](#mute)
+
+Returns 204
+
+### `GET /api/rules`
+
+Your own alert rules.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `privacy` | boolean | `False` |
+
+Returns 200: list of [Rule](#rule)
+
+### `POST /api/rules`
+
+Adds a rule. It applies at once, also to the capture that is running.
+
+Body: [RuleBody](#rulebody)
+
+Returns 201: [RuleId](#ruleid)
+
+### `PUT /api/rules/{rule_id}`
+
+Change Rule
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `rule_id` | integer (≥ 1) | required |
+
+Body: [RuleBody](#rulebody)
+
+Returns 204
+
+### `DELETE /api/rules/{rule_id}`
+
+Delete Rule
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `rule_id` | integer (≥ 1) | required |
+
+Returns 204
+
+### `GET /api/mutes`
+
+What is muted at the moment, including false alarms.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `privacy` | boolean | `False` |
+
+Returns 200: list of [MutedAlert](#mutedalert)
+
+### `DELETE /api/mutes/{mute_id}`
+
+Reports this activity again.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `mute_id` | integer (≥ 1) | required |
+
+Returns 204
+
+### `GET /api/feedback`
+
+How often each kind of alert was marked as a false alarm. Demo alerts do not count.
+
+Returns 200: list of [KindFeedback](#kindfeedback)
+
+## Insights
+
+### `GET /api/sessions/{session_id}/health`
+
+The health score with its reasons, or null if there was no traffic.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [Health](#health) or null
+
+### `GET /api/sessions/{session_id}/tls`
+
+Encrypted connections by server name, from the readable greeting.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `search` | string (length ≤ 100) | `''` |
+| `sort` | `connections`, `oldest`, `recent` | `'connections'` |
+| `limit` | integer (≥ 1, ≤ 500) | `50` |
+| `offset` | integer (≥ 0, ≤ 10000000) | `0` |
+| `privacy` | boolean | `False` |
+
+Returns 200: [TlsPage](#tlspage)
+
+### `GET /api/sessions/{session_id}/encryption`
+
+TLS versions, services without encryption, and who could read the DNS lookups.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [Encryption](#encryption)
+
+### `GET /api/sessions/{session_id}/destinations`
+
+Internet traffic by the country an address is registered in. Looked up offline.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [Destinations](#destinations)
+
+### `GET /api/sessions/{session_id}/devices/{mac}`
+
+One device: activity over time, services, contacts and what is normal for it.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `mac` | string | required |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [DeviceProfile](#deviceprofile)
+
+### `GET /api/comparison`
+
+What is new and what is gone between two stored sessions.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `before` | integer (≥ 1) | required |
+| `after` | integer (≥ 1) | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [Comparison](#comparison)
+
+## Export
+
+### `GET /api/sessions/{session_id}/export/{what}.csv`
+
+One table as CSV. Text that a spreadsheet would run as a formula is defused.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `what` | `connections`, `dns`, `tls`, `devices`, `alerts` | required |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: any
+
+### `GET /api/sessions/{session_id}/export.json`
+
+The whole session as one JSON file.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: any
+
+### `GET /api/sessions/{session_id}/report.pdf`
+
+A summary to read or hand on: score, alerts, traffic, devices and encryption.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: any
 
 ## Packets
 
@@ -267,13 +458,13 @@ Returns 204
 
 ### `PUT /api/devices/{mac}`
 
-Gives a device your own name. An empty label removes it.
+Gives a device your own name, or marks it as trusted. An empty label removes the name.
 
 | Parameter | Type | Default |
 | --- | --- | --- |
 | `mac` | string | required |
 
-Body: [DeviceLabel](#devicelabel)
+Body: [DeviceChange](#devicechange)
 
 Returns 204
 
@@ -394,6 +585,14 @@ The server closes the connection with code 1008 if the token or the options are 
 
 ## Objects
 
+### Activity
+
+| Field | Type |
+| --- | --- |
+| `start` | integer |
+| `bytes_sent` | integer |
+| `bytes_received` | integer |
+
 ### AgentRun
 
 | Field | Type |
@@ -445,12 +644,15 @@ The server closes the connection with code 1008 if the token or the options are 
 | `first_seen` | number |
 | `last_seen` | number |
 | `reviewed` | boolean |
+| `muted` | boolean |
+| `verdict` | ``, `false_alarm` |
 
-### AlertReview
+### AlertChange
 
 | Field | Type |
 | --- | --- |
-| `reviewed` | boolean |
+| `reviewed` | boolean or null |
+| `false_alarm` | boolean or null |
 
 ### Approval
 
@@ -468,12 +670,36 @@ The server closes the connection with code 1008 if the token or the options are 
 | `cloud` | boolean |
 | `problem` | string |
 
+### Baseline
+
+| Field | Type |
+| --- | --- |
+| `ready` | boolean |
+| `steps` | integer |
+| `days` | integer |
+| `typical` | number |
+| `busy` | number |
+| `services` | list of string |
+
+### Comparison
+
+| Field | Type |
+| --- | --- |
+| `before` | [Session](#session) |
+| `after` | [Session](#session) |
+| `totals` | list of [Total](#total) |
+| `services` | list of [ServiceChange](#servicechange) |
+| `devices` | [DeviceChanges](#devicechanges) |
+| `names` | [NameChanges](#namechanges) |
+| `destinations` | [HostChanges](#hostchanges) |
+
 ### Connection
 
 | Field | Type |
 | --- | --- |
 | `client_ip` | string |
 | `server_ip` | string |
+| `server_name` | string |
 | `server_port` | integer |
 | `transport` | string |
 | `service` | string |
@@ -506,6 +732,14 @@ The server closes the connection with code 1008 if the token or the options are 
 | `side` | `0`, `1` |
 | `text` | string |
 
+### Destinations
+
+| Field | Type |
+| --- | --- |
+| `invented` | boolean |
+| `places` | list of [Place](#place) |
+| `unknown` | [Unplaced](#unplaced) |
+
 ### Device
 
 | Field | Type |
@@ -516,16 +750,41 @@ The server closes the connection with code 1008 if the token or the options are 
 | `hostname` | string |
 | `label` | string |
 | `role` | string |
+| `trusted` | boolean |
 | `bytes_sent` | integer |
 | `bytes_received` | integer |
 | `first_seen` | number |
 | `last_seen` | number |
 
-### DeviceLabel
+### DeviceChange
 
 | Field | Type |
 | --- | --- |
-| `label` | string (length ≤ 60) |
+| `label` | string (length ≤ 60) or null |
+| `trusted` | boolean or null |
+
+### DeviceChanges
+
+| Field | Type |
+| --- | --- |
+| `new` | list of [Device](#device) |
+| `new_count` | integer |
+| `gone` | list of [Device](#device) |
+| `gone_count` | integer |
+| `both` | integer |
+
+### DeviceProfile
+
+| Field | Type |
+| --- | --- |
+| `device` | [Device](#device) |
+| `activity` | list of [Activity](#activity) |
+| `services` | list of [ServiceUse](#serviceuse) |
+| `connections` | list of [Connection](#connection) |
+| `lookups` | list of [Lookup](#lookup) |
+| `baseline` | [Baseline](#baseline) or null |
+| `hours` | list of [HourTotal](#hourtotal) |
+| `history` | `real`, `invented`, `none` |
 
 ### DnsPage
 
@@ -533,6 +792,14 @@ The server closes the connection with code 1008 if the token or the options are 
 | --- | --- |
 | `total` | integer |
 | `items` | list of [DnsRecord](#dnsrecord) |
+
+### DnsPrivacy
+
+| Field | Type |
+| --- | --- |
+| `queries` | integer |
+| `clients` | integer |
+| `encrypted` | list of [EncryptedDns](#encrypteddns) |
 
 ### DnsRecord
 
@@ -546,6 +813,26 @@ The server closes the connection with code 1008 if the token or the options are 
 | `failures` | integer |
 | `first_seen` | number |
 | `last_seen` | number |
+
+### EncryptedDns
+
+| Field | Type |
+| --- | --- |
+| `client_ip` | string |
+| `server_ip` | string |
+| `server_name` | string |
+| `service` | string |
+| `bytes` | integer |
+| `provider` | string |
+
+### Encryption
+
+| Field | Type |
+| --- | --- |
+| `tls` | [TlsSummary](#tlssummary) |
+| `quic_bytes` | integer |
+| `readable` | list of [ReadableService](#readableservice) |
+| `dns` | [DnsPrivacy](#dnsprivacy) |
 
 ### Evidence
 
@@ -561,6 +848,32 @@ The server closes the connection with code 1008 if the token or the options are 
 | --- | --- |
 | `forgotten` | integer |
 
+### Health
+
+| Field | Type |
+| --- | --- |
+| `score` | integer |
+| `level` | `good`, `fair`, `attention`, `risk` |
+| `lost` | list of [Reason](#reason) |
+| `fine` | list of string |
+
+### HostChanges
+
+| Field | Type |
+| --- | --- |
+| `new` | list of [RemoteHost](#remotehost) |
+| `new_count` | integer |
+| `gone` | list of [RemoteHost](#remotehost) |
+| `gone_count` | integer |
+| `both` | integer |
+
+### HourTotal
+
+| Field | Type |
+| --- | --- |
+| `start` | integer |
+| `bytes` | integer |
+
 ### Interface
 
 | Field | Type |
@@ -572,6 +885,57 @@ The server closes the connection with code 1008 if the token or the options are 
 | `connected` | boolean |
 | `ip` | string |
 | `bytes_total` | integer |
+
+### KindFeedback
+
+| Field | Type |
+| --- | --- |
+| `kind` | string |
+| `alerts` | integer |
+| `false_alarms` | integer |
+
+### Lookup
+
+| Field | Type |
+| --- | --- |
+| `name` | string |
+| `queries` | integer |
+| `failures` | integer |
+
+### Mute
+
+| Field | Type |
+| --- | --- |
+| `scope` | `this`, `kind` |
+| `hours` | integer (≥ 1.0, ≤ 8760.0) or null |
+
+### MutedAlert
+
+| Field | Type |
+| --- | --- |
+| `id` | integer |
+| `key` | string |
+| `title` | string |
+| `until` | number or null |
+| `demo` | boolean |
+| `created_at` | number |
+
+### NameChanges
+
+| Field | Type |
+| --- | --- |
+| `new` | list of [NameCount](#namecount) |
+| `new_count` | integer |
+| `gone` | list of [NameCount](#namecount) |
+| `gone_count` | integer |
+| `both` | integer |
+
+### NameCount
+
+| Field | Type |
+| --- | --- |
+| `name` | string |
+| `count` | integer |
 
 ### OpenWireshark
 
@@ -626,6 +990,19 @@ The server closes the connection with code 1008 if the token or the options are 
 | `transport` | `tcp`, `udp`, `` |
 | `stream` | integer or null |
 
+### Place
+
+| Field | Type |
+| --- | --- |
+| `code` | string |
+| `country` | string |
+| `longitude` | number |
+| `latitude` | number |
+| `hosts` | integer |
+| `bytes_sent` | integer |
+| `bytes_received` | integer |
+| `top` | list of [RemoteHost](#remotehost) |
+
 ### ProtocolCount
 
 | Field | Type |
@@ -652,6 +1029,66 @@ The server closes the connection with code 1008 if the token or the options are 
 | `message` | string |
 | `count` | integer |
 
+### ReadableService
+
+| Field | Type |
+| --- | --- |
+| `service` | string |
+| `bytes` | integer |
+| `why` | string |
+
+### Reason
+
+| Field | Type |
+| --- | --- |
+| `points` | integer |
+| `title` | string |
+| `detail` | string |
+| `page` | string |
+
+### RemoteHost
+
+| Field | Type |
+| --- | --- |
+| `ip` | string |
+| `name` | string |
+| `services` | string |
+| `bytes_sent` | integer |
+| `bytes_received` | integer |
+
+### Rule
+
+| Field | Type |
+| --- | --- |
+| `id` | integer |
+| `name` | string |
+| `kind` | string |
+| `value` | string |
+| `device` | string |
+| `from_hour` | integer or null |
+| `to_hour` | integer or null |
+| `severity` | `info`, `medium`, `high`, `critical` |
+| `enabled` | boolean |
+
+### RuleBody
+
+| Field | Type |
+| --- | --- |
+| `name` | string (length ≤ 80) |
+| `kind` | `contact`, `domain`, `port`, `volume` |
+| `value` | string (length ≤ 253) |
+| `device` | string |
+| `from_hour` | integer (≥ 0.0, ≤ 23.0) or null |
+| `to_hour` | integer (≥ 0.0, ≤ 23.0) or null |
+| `severity` | `info`, `medium`, `high`, `critical` |
+| `enabled` | boolean |
+
+### RuleId
+
+| Field | Type |
+| --- | --- |
+| `id` | integer |
+
 ### Scan
 
 | Field | Type |
@@ -671,6 +1108,23 @@ The server closes the connection with code 1008 if the token or the options are 
 | Field | Type |
 | --- | --- |
 | `network` | string |
+
+### ServiceChange
+
+| Field | Type |
+| --- | --- |
+| `service` | string |
+| `before` | integer |
+| `after` | integer |
+
+### ServiceUse
+
+| Field | Type |
+| --- | --- |
+| `service` | string |
+| `bytes` | integer |
+| `first_seen` | number |
+| `last_seen` | number |
 
 ### Session
 
@@ -762,3 +1216,54 @@ The server closes the connection with code 1008 if the token or the options are 
 | `wireshark` | boolean |
 | `capture` | boolean |
 | `capture_problem` | string |
+
+### TlsPage
+
+| Field | Type |
+| --- | --- |
+| `total` | integer |
+| `items` | list of [TlsRecord](#tlsrecord) |
+
+### TlsRecord
+
+| Field | Type |
+| --- | --- |
+| `client_ip` | string |
+| `server_ip` | string |
+| `server_port` | integer |
+| `name` | string |
+| `version` | integer |
+| `connections` | integer |
+| `first_seen` | number |
+| `last_seen` | number |
+
+### TlsSummary
+
+| Field | Type |
+| --- | --- |
+| `connections` | integer |
+| `unnamed` | integer |
+| `versions` | list of [TlsVersion](#tlsversion) |
+
+### TlsVersion
+
+| Field | Type |
+| --- | --- |
+| `version` | string |
+| `outdated` | boolean |
+| `connections` | integer |
+
+### Total
+
+| Field | Type |
+| --- | --- |
+| `what` | string |
+| `before` | number |
+| `after` | number |
+
+### Unplaced
+
+| Field | Type |
+| --- | --- |
+| `hosts` | integer |
+| `bytes` | integer |

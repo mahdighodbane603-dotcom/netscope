@@ -1,6 +1,6 @@
-"""Sums up connections and DNS lookups between two writes to the database.
+"""Sums up connections, DNS lookups and TLS greetings between two writes to the database.
 
-Both trackers hold only what happened since the last `drain()`. The database
+The tracker holds only what happened since the last `drain()`. The database
 adds these amounts to its totals, so memory stays small however long a capture
 runs.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from netscope.models import Packet
-from netscope.stats import service_of
+from netscope.services import dns_provider, sent_by_client, service_of
 
 
 @dataclass(slots=True)
@@ -25,6 +25,8 @@ class Connection:
     packets: int = 0
     bytes_sent: int = 0
     bytes_received: int = 0
+    server_name: str = ""
+    has_content: bool = False
 
 
 @dataclass(slots=True)
@@ -39,11 +41,27 @@ class DnsRecord:
     failures: int = 0
 
 
+@dataclass(slots=True)
+class TlsRecord:
+    client_ip: str
+    server_ip: str
+    server_port: int
+    name: str
+    first_seen: float
+    last_seen: float
+    version: int = 0
+    connections: int = 0
+
+
 class FlowTracker:
     def __init__(self, limit: int = 20_000) -> None:
         self._limit = limit
         self._connections: dict[tuple, Connection] = {}
         self._dns: dict[tuple, DnsRecord] = {}
+        self._tls: dict[tuple, TlsRecord] = {}
+        # These two stay across drains, so they have limits of their own.
+        self._names: dict[str, str] = {}  # address -> name it was looked up by
+        self._greeted: dict[tuple, str] = {}  # connection -> name in the client's greeting
 
     @property
     def is_full(self) -> bool:
@@ -55,14 +73,22 @@ class FlowTracker:
             self._add_connection(packet)
         if packet.dns and 5353 not in (packet.src_port, packet.dst_port):
             self._add_dns(packet)
+        if packet.tls:
+            self._add_tls(packet)
 
-    def drain(self) -> tuple[list[Connection], list[DnsRecord]]:
-        result = list(self._connections.values()), list(self._dns.values())
-        self._connections, self._dns = {}, {}
+    def drain(self) -> tuple[list[Connection], list[DnsRecord], list[TlsRecord]]:
+        result = tuple(list(d.values()) for d in (self._connections, self._dns, self._tls))
+        self._connections, self._dns, self._tls = {}, {}, {}
         return result
 
+    def _remember(self, book: dict, key, name: str) -> None:
+        if len(book) >= self._limit:
+            for old in list(book)[: self._limit // 2]:
+                del book[old]
+        book[key] = name
+
     def _add_connection(self, packet: Packet) -> None:
-        sent = _sent_by_client(packet)
+        sent = sent_by_client(packet)
         if sent:
             client, server, port = packet.src_ip, packet.dst_ip, packet.dst_port
         else:
@@ -71,9 +97,11 @@ class FlowTracker:
         flow = self._connections.get(key)
         if flow is None:
             flow = self._connections[key] = Connection(
-                client, server, port, packet.transport, service_of(packet), packet.ts, packet.ts
-            )
+                client, server, port, packet.transport, service_of(packet), packet.ts, packet.ts,
+                server_name=self._names.get(server, ""),
+            )  # fmt: skip
         flow.packets += 1
+        flow.has_content |= packet.has_content
         flow.first_seen = min(flow.first_seen, packet.ts)
         flow.last_seen = max(flow.last_seen, packet.ts)
         if sent:
@@ -93,13 +121,29 @@ class FlowTracker:
         record.queries += not dns.is_response
         record.answers += dns.is_response
         record.failures += dns.is_nxdomain
+        for address in dns.addresses:
+            self._remember(self._names, address, dns.name)
 
-
-def _sent_by_client(packet: Packet) -> bool:
-    """Whoever opened the connection is the client. Without having seen the
-    start, assume the side with the lower port number is the server."""
-    if packet.syn:
-        return not packet.ack
-    if packet.src_port != packet.dst_port:
-        return packet.src_port > packet.dst_port
-    return packet.src_ip <= packet.dst_ip  # no ports (ping): any fixed order will do
+    def _add_tls(self, packet: Packet) -> None:
+        hello = packet.tls
+        if hello.is_server:
+            client, server = (packet.dst_ip, packet.dst_port), (packet.src_ip, packet.src_port)
+            name = self._greeted.pop((client, server), "")
+        else:
+            client, server = (packet.src_ip, packet.src_port), (packet.dst_ip, packet.dst_port)
+            name = hello.name
+            self._remember(self._greeted, (client, server), name)
+        key = (client[0], *server, name)
+        record = self._tls.get(key)
+        if record is None:
+            record = self._tls[key] = TlsRecord(client[0], *server, name, packet.ts, packet.ts)
+        record.first_seen = min(record.first_seen, packet.ts)
+        record.last_seen = max(record.last_seen, packet.ts)
+        record.connections += not hello.is_server
+        if hello.is_server:
+            record.version = min(record.version or hello.version, hello.version)
+        flow = self._connections.get((client[0], *server, "tcp"))
+        if name and flow:
+            flow.server_name = name
+            if flow.service == "HTTPS" and dns_provider("", name):
+                flow.service = "DNS over HTTPS"

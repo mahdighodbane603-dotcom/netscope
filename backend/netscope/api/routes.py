@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import re
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi import Path as ApiPath
+from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from netscope import __version__
+from netscope import __version__, exports, insights, report
 from netscope.agents import AgentService
 from netscope.api import schemas
 from netscope.api.security import require_token
+from netscope.compare import compare
 from netscope.db import Repository
+from netscope.detectors import Rule
 from netscope.packets import CaptureStore
 from netscope.redact import Redactor
 from netscope.session import SessionManager
@@ -25,6 +29,7 @@ from netscope.wireshark import Wireshark
 
 MAX_UPLOAD = 500 * 1024 * 1024
 UPLOAD_SUFFIX = ".upload"
+MAX_RULES = 100  # each one is checked against every packet
 
 router = APIRouter(
     prefix="/api",
@@ -55,8 +60,16 @@ def _captures(request: Request) -> CaptureStore:
 
 def _mask(request: Request, privacy: Privacy = False):
     """Returns the function every reading endpoint passes its result through."""
+    if not privacy:
+        return lambda value: value
     redactor: Redactor = request.app.state.redactor
-    return redactor.apply if privacy else lambda value: value
+    redactor.remember(request.app.state.repository.known_names())
+    return redactor.apply
+
+
+def _real(request: Request):
+    """Turns stand-ins sent back by a masked page into the real values."""
+    return request.app.state.redactor.restore
 
 
 Privacy = Annotated[bool, Query(description="Replace addresses and names with stand-ins")]
@@ -66,6 +79,7 @@ Agents = Annotated[AgentService, Depends(_agents)]
 Tool = Annotated[Wireshark, Depends(_wireshark)]
 Captures = Annotated[CaptureStore, Depends(_captures)]
 Mask = Annotated[Any, Depends(_mask)]
+Real = Annotated[Any, Depends(_real)]
 Limit = Annotated[int, Query(ge=1, le=500)]
 Offset = Annotated[int, Query(ge=0, le=10_000_000)]
 Search = Annotated[str, Query(max_length=100)]
@@ -263,11 +277,133 @@ def list_alerts(session: ExistingSession, repository: Repo, mask: Mask) -> list[
 
 @router.put("/sessions/{session_id}/alerts/{number}", status_code=204, tags=["Sessions"])
 def review_alert(
-    session: ExistingSession, number: int, body: schemas.AlertReview, manager: Manager
+    session: ExistingSession, number: int, body: schemas.AlertChange, manager: Manager
 ) -> None:
-    """Marks an alert as reviewed or open."""
-    if not (0 < number < 2**63 and manager.review_alert(session["id"], number, body.reviewed)):
+    """Marks an alert as reviewed, open, or a false alarm that should not come back."""
+    if not (0 < number < 2**63 and manager.judge_alert(session["id"], number, **dict(body))):
         raise HTTPException(404, "Unknown alert.")
+
+
+@router.post("/sessions/{session_id}/alerts/{number}/mute", status_code=204, tags=["Alerts"])
+def mute_alert(
+    session: ExistingSession, number: schemas.RowId, body: schemas.Mute, manager: Manager
+) -> None:
+    """Keeps recording the same activity, or every alert of this kind, without reporting it."""
+    if not manager.mute_alert(session["id"], number, body.hours, body.scope == "kind"):
+        raise HTTPException(404, "Unknown alert.")
+
+
+# -- insights ------------------------------------------------------------------
+
+
+@router.get("/sessions/{session_id}/health", tags=["Insights"])
+def read_health(session: ExistingSession, repository: Repo, mask: Mask) -> schemas.Health | None:
+    """The health score with its reasons, or null if there was no traffic."""
+    return mask(insights.session_health(repository, session))
+
+
+@router.get("/sessions/{session_id}/tls", tags=["Insights"])
+def list_tls_records(
+    session: ExistingSession,
+    repository: Repo,
+    mask: Mask,
+    search: Search = "",
+    sort: Literal["connections", "oldest", "recent"] = "connections",
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> schemas.TlsPage:
+    """Encrypted connections by server name, from the readable greeting."""
+    total, items = repository.tls_records(
+        session["id"], search=search, sort=sort, limit=limit, offset=offset
+    )
+    return mask({"total": total, "items": items})
+
+
+@router.get("/sessions/{session_id}/encryption", tags=["Insights"])
+def read_encryption(session: ExistingSession, repository: Repo, mask: Mask) -> schemas.Encryption:
+    """TLS versions, services without encryption, and who could read the DNS lookups."""
+    return mask(insights.encryption(repository, session["id"]))
+
+
+@router.get("/sessions/{session_id}/destinations", tags=["Insights"])
+def read_destinations(
+    session: ExistingSession, repository: Repo, mask: Mask
+) -> schemas.Destinations:
+    """Internet traffic by the country an address is registered in. Looked up offline."""
+    return mask(insights.destinations(repository, session))
+
+
+@router.get("/sessions/{session_id}/devices/{mac}", tags=["Insights"])
+def read_device(
+    session: ExistingSession, mac: schemas.Mac, manager: Manager, mask: Mask, real: Real
+) -> schemas.DeviceProfile:
+    """One device: activity over time, services, contacts and what is normal for it."""
+    profile = manager.device_profile(session, real(mac))
+    if profile is None:
+        raise HTTPException(404, "This device is not part of the session.")
+    return mask(profile)
+
+
+@router.get("/comparison", tags=["Insights"])
+def compare_sessions(
+    before: Annotated[int, Query(ge=1, lt=2**63)],
+    after: Annotated[int, Query(ge=1, lt=2**63)],
+    repository: Repo,
+    mask: Mask,
+) -> schemas.Comparison:
+    """What is new and what is gone between two stored sessions."""
+    sessions = [_existing_session(number, repository) for number in (before, after)]
+    return mask(compare(repository, *sessions))
+
+
+# -- export --------------------------------------------------------------------
+
+
+def _download(content, kind: str, name: str) -> Response:
+    headers = {"Content-Disposition": f'attachment; filename="{name}"'}
+    if isinstance(content, bytes):
+        return Response(content, media_type=kind, headers=headers)
+    return StreamingResponse(content, media_type=kind, headers=headers)
+
+
+@router.get("/sessions/{session_id}/export/{what}.csv", tags=["Export"])
+def export_csv(
+    session: ExistingSession,
+    what: Literal["connections", "dns", "tls", "devices", "alerts"],
+    repository: Repo,
+    mask: Mask,
+) -> Response:
+    """One table as CSV. Text that a spreadsheet would run as a formula is defused."""
+    rows = exports.rows_of(repository, session["id"], what)
+    lines = exports.csv_lines(rows, what, mask)
+    return _download(lines, "text/csv; charset=utf-8", f"netscope-{session['id']}-{what}.csv")
+
+
+@router.get("/sessions/{session_id}/export.json", tags=["Export"])
+def export_json(session: ExistingSession, repository: Repo, mask: Mask) -> Response:
+    """The whole session as one JSON file."""
+    health = insights.session_health(repository, session)
+    parts = exports.json_parts(repository, session, health, mask)
+    return _download(parts, "application/json", f"netscope-{session['id']}.json")
+
+
+@router.get("/sessions/{session_id}/report.pdf", tags=["Export"])
+def export_report(session: ExistingSession, repository: Repo, mask: Mask) -> Response:
+    """A summary to read or hand on: score, alerts, traffic, devices and encryption."""
+    number = session["id"]
+    services = repository.services(number)  # service names are no secret, but keys stay unmasked
+    data = mask(
+        {
+            "session": session,
+            "health": insights.session_health(repository, session),
+            "alerts": repository.alerts(number),
+            "devices": repository.session_devices(number),
+            "services": services,
+            "places": insights.destinations(repository, session),
+            "encryption": insights.encryption(repository, number),
+        }
+    )
+    return _download(report.build(data), "application/pdf", f"netscope-{number}-report.pdf")
 
 
 # -- packets -------------------------------------------------------------------
@@ -369,9 +505,11 @@ def open_in_wireshark(path: PacketPath, body: schemas.OpenWireshark, wireshark: 
 
 
 @router.put("/devices/{mac}", status_code=204, tags=["Devices"])
-def rename_device(mac: schemas.Mac, body: schemas.DeviceLabel, manager: Manager) -> None:
-    """Gives a device your own name. An empty label removes it."""
-    if not manager.rename_device(mac, body.label):
+def change_device(
+    mac: schemas.Mac, body: schemas.DeviceChange, manager: Manager, real: Real
+) -> None:
+    """Gives a device your own name, or marks it as trusted. An empty label removes the name."""
+    if not manager.change_device(real(mac), body.model_dump(exclude_none=True)):
         raise HTTPException(404, "Unknown device.")
 
 
@@ -393,6 +531,66 @@ def read_scan_target(
 def scan_network(manager: Manager, body: schemas.Scan | None = None) -> schemas.ScanResult:
     """Pings the local subnet once and adds every device found."""
     return schemas.ScanResult(**manager.scan_network(body.interface if body else ""))
+
+
+# -- rules and muted alerts ----------------------------------------------------
+
+
+@router.get("/rules", tags=["Alerts"])
+def list_rules(repository: Repo, mask: Mask) -> list[schemas.Rule]:
+    """Your own alert rules."""
+    return [schemas.Rule(**{**mask(asdict(r)), "name": r.name}) for r in repository.rules()]
+
+
+@router.post("/rules", status_code=201, tags=["Alerts"])
+def add_rule(
+    body: schemas.RuleBody, manager: Manager, repository: Repo, real: Real
+) -> schemas.RuleId:
+    """Adds a rule. It applies at once, also to the capture that is running."""
+    if len(repository.rules()) >= MAX_RULES:
+        raise HTTPException(409, f"There can be {MAX_RULES} rules at most.")
+    number = repository.save_rule(_rule(0, body, real))
+    manager.apply_rules()
+    return schemas.RuleId(id=number)
+
+
+@router.put("/rules/{rule_id}", status_code=204, tags=["Alerts"])
+def change_rule(
+    rule_id: schemas.RowId, body: schemas.RuleBody, manager: Manager, repository: Repo, real: Real
+) -> None:
+    if not repository.save_rule(_rule(rule_id, body, real)):
+        raise HTTPException(404, "Unknown rule.")
+    manager.apply_rules()
+
+
+@router.delete("/rules/{rule_id}", status_code=204, tags=["Alerts"])
+def delete_rule(rule_id: schemas.RowId, manager: Manager, repository: Repo) -> None:
+    if not repository.delete_rule(rule_id):
+        raise HTTPException(404, "Unknown rule.")
+    manager.apply_rules()
+
+
+def _rule(number: int, body: schemas.RuleBody, real) -> Rule:
+    return Rule(id=number, **{**body.model_dump(), "device": real(body.device)})
+
+
+@router.get("/mutes", tags=["Alerts"])
+def list_mutes(repository: Repo, mask: Mask) -> list[schemas.MutedAlert]:
+    """What is muted at the moment, including false alarms."""
+    return mask(repository.mutes())
+
+
+@router.delete("/mutes/{mute_id}", status_code=204, tags=["Alerts"])
+def unmute(mute_id: schemas.RowId, manager: Manager) -> None:
+    """Reports this activity again."""
+    if not manager.unmute(mute_id=mute_id):
+        raise HTTPException(404, "Unknown entry.")
+
+
+@router.get("/feedback", tags=["Alerts"])
+def read_feedback(repository: Repo) -> list[schemas.KindFeedback]:
+    """How often each kind of alert was marked as a false alarm. Demo alerts do not count."""
+    return repository.feedback()
 
 
 # -- assistant -----------------------------------------------------------------

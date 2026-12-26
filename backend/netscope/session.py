@@ -12,14 +12,17 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 
 from netscope import discovery
+from netscope.activity import Baseline, learn
 from netscope.analyzer import Analyzer
 from netscope.db import Repository
+from netscope.health import assess
+from netscope.insights import baseline_dict
 from netscope.models import RawFrame
 from netscope.netutil import is_local
 from netscope.packets import CaptureStore, PacketWriter
 from netscope.recorder import REAL_MODES, Recorder
 from netscope.sources import live
-from netscope.sources.demo import CYCLE, DemoNetwork
+from netscope.sources.demo import CYCLE, DemoNetwork, invented_history
 from netscope.sources.pcap import PcapError, read_pcap
 from netscope.wireshark import Wireshark, WiresharkError
 
@@ -28,6 +31,7 @@ log = logging.getLogger(__name__)
 Batches = Iterator[list[RawFrame]]
 Source = Callable[["Session"], Batches]
 _ALERTS_SHOWN = 200
+_LEARN_DAYS = 28
 
 
 class SessionBusyError(RuntimeError):
@@ -138,7 +142,8 @@ class SessionManager:
                 yield frames
 
         return self._switch(
-            lambda: Session("demo", "Synthetic home network", Analyzer(), source), keep_packets
+            lambda: Session("demo", "Synthetic home network", self._analyzer("demo"), source),
+            keep_packets,
         )
 
     def start_pcap(self, path: Path, name: str, keep_packets: bool = False) -> int:
@@ -157,7 +162,9 @@ class SessionManager:
                 self._captures.adopt(session.id, path)
             path.unlink(missing_ok=True)
 
-        return self._switch(lambda: Session("pcap", name, Analyzer(keep_all=True), source, cleanup))
+        return self._switch(
+            lambda: Session("pcap", name, self._analyzer("pcap", keep_all=True), source, cleanup)
+        )
 
     def start_live(self, interface_id: str, keep_packets: bool = False) -> int:
         interface = next((i for i in live.list_interfaces() if i.id == interface_id), None)
@@ -241,9 +248,36 @@ class SessionManager:
             session.start()
             return session.id
 
+    def _analyzer(self, mode: str, **options) -> Analyzer:
+        """With everything the user set up and NetScope learned before."""
+        rows, services = self._history(mode)
+        return Analyzer(
+            rules=self._repository.rules(),
+            mutes=self._repository.mutes_for(mode == "demo"),
+            baselines=learn(rows, services),
+            **options,
+        )
+
+    def _history(self, mode: str) -> tuple[list[dict], list[dict]]:
+        """What earlier sessions recorded. A capture file has no past."""
+        if mode == "demo":
+            return invented_history(time.time())
+        if mode in REAL_MODES:
+            return self._repository.learned_activity(time.time() - _LEARN_DAYS * 86_400)
+        return [], []
+
+    def learn_again(self) -> None:
+        """Called now and then, so a capture that runs for weeks keeps learning."""
+        session = self.session
+        if session and session.mode == "live" and session.status == "running":
+            baselines = learn(*self._history("live"))
+            with session.lock:
+                session.analyzer.behaviour.load(baselines)
+
     def _real_network_analyzer(self) -> Analyzer:
         known = self._repository.known_devices()
-        analyzer = Analyzer(
+        analyzer = self._analyzer(
+            "live",
             known_macs=known,
             gateway_ip=live.default_gateway(),
             own_macs=frozenset(mac for mac, _ in discovery.own_addresses().values() if mac),
@@ -253,31 +287,87 @@ class SessionManager:
 
     # -- changes made by the user ------------------------------------------------
 
-    def rename_device(self, mac: str, label: str) -> bool:
+    def change_device(self, mac: str, changes: dict) -> bool:
+        """`changes` can hold a label and whether the device is trusted."""
         session = self.session
         known = self._repository.known_devices().get(mac)
         if known:
-            known.label = label
+            for field, value in changes.items():
+                setattr(known, field, value)
             self._repository.save_devices([known])
         device = None
         if session:
             with session.lock:
                 device = session.analyzer.devices.devices.get(mac)
                 if device:
-                    device.label = label
+                    for field, value in changes.items():
+                        setattr(device, field, value)
             if device:
                 session.save()
         return bool(known or device)
 
-    def review_alert(self, session_id: int, number: int, reviewed: bool) -> bool:
+    def _alert_origin(self, session_id: int, number: int) -> dict | None:
+        session = self.session
+        if session and session.id == session_id:
+            session.save()  # the alert may be too new to be stored
+        return self._repository.alert_origin(session_id, number)
+
+    def judge_alert(
+        self, session_id: int, number: int, *, reviewed: bool | None, false_alarm: bool | None
+    ) -> bool:
+        """A false alarm counts as reviewed, and the same activity stays quiet from now on."""
+        origin = self._alert_origin(session_id, number)
+        if origin is None:
+            return False
+        verdict = origin["verdict"]
+        if false_alarm is not None:
+            verdict, reviewed = "false_alarm" if false_alarm else "", false_alarm
+            if false_alarm and origin["key"]:
+                self._mute(origin, origin["key"], None)
+            elif origin["key"]:
+                self.unmute(key=origin["key"], demo=origin["mode"] == "demo")
+        if reviewed is None:
+            reviewed = bool(origin["reviewed"])
         session = self.session
         if session and session.id == session_id:
             with session.lock:
                 alert = session.analyzer.alerts.get(number)
                 if alert:
-                    alert.reviewed = reviewed
-            session.save()
-        return self._repository.review_alert(session_id, number, reviewed)
+                    alert.reviewed, alert.verdict = reviewed, verdict
+        return self._repository.judge_alert(session_id, number, reviewed, verdict)
+
+    def mute_alert(self, session_id: int, number: int, hours: int | None, whole_kind: bool) -> bool:
+        origin = self._alert_origin(session_id, number)
+        if origin is None:
+            return False
+        if not whole_kind and not origin["key"]:
+            raise SessionBusyError("This alert comes from an older version. Mute its kind instead.")
+        until = time.time() + hours * 3600 if hours else None
+        self._mute(origin, f"kind:{origin['kind']}" if whole_kind else origin["key"], until)
+        return True
+
+    def _mute(self, origin: dict, key: str, until: float | None) -> None:
+        self._repository.add_mute(key, origin["mode"] == "demo", origin["title"], until)
+        self._apply_mutes()
+
+    def unmute(self, **which) -> bool:
+        removed = self._repository.remove_mute(**which)
+        self._apply_mutes()
+        return removed
+
+    def _apply_mutes(self) -> None:
+        session = self.session
+        if session:
+            mutes = self._repository.mutes_for(session.mode == "demo")
+            with session.lock:
+                session.analyzer.alerts.change_mutes(mutes)
+
+    def apply_rules(self) -> None:
+        """Changed rules also count for the capture that is running."""
+        session, rules = self.session, self._repository.rules()
+        if session:
+            with session.lock:
+                session.analyzer.rules.load(rules)
 
     def forget_devices(self) -> int:
         session = self.session
@@ -294,6 +384,32 @@ class SessionManager:
         return self._repository.delete_session(session_id)
 
     # -- reading -----------------------------------------------------------------
+
+    def device_profile(self, stored: dict, mac: str) -> dict | None:
+        """Everything about one device in one session, and what is normal for it."""
+        session, repository = self.session, self._repository
+        if session and session.id == stored["id"]:
+            session.save()
+        device = repository.session_device(stored["id"], mac)
+        if device is None:
+            return None
+        rows, services = self._history(stored["mode"])
+        baseline: Baseline | None = learn(rows, services).get(mac)
+        hours: dict[int, int] = {}
+        for row in rows:
+            if row["mac"] == mac:
+                hour = row["start"] // 3600 * 3600
+                hours[hour] = hours.get(hour, 0) + row["bytes"]
+        return {
+            "device": device,
+            "activity": repository.device_activity(stored["id"], mac),
+            "services": repository.device_services(stored["id"], mac),
+            "connections": repository.device_connections(stored["id"], device["ips"], 10),
+            "lookups": repository.device_names(stored["id"], device["ips"], 10),
+            "baseline": baseline_dict(baseline),
+            "hours": [{"start": start, "bytes": size} for start, size in sorted(hours.items())],
+            "history": {"demo": "invented", "pcap": "none"}.get(stored["mode"], "real"),
+        }
 
     def snapshot(self, window: int = 300) -> dict:
         session = self.session
@@ -327,6 +443,8 @@ def build_snapshot(session: Session, window: int) -> dict:
         for device in registry.devices.values()
         for ip in device.ips
     }
+    devices = [asdict(d) for d in registry.devices.values()]
+    alerts = [alert_dict(a) for a in reversed(analyzer.alerts.alerts)]
     return {
         "session_id": session.id,
         "mode": session.mode,
@@ -371,8 +489,17 @@ def build_snapshot(session: Session, window: int) -> dict:
             ],
             "recent": [dict(entry) for entry in stats.recent_dns],
         },
-        "devices": [asdict(d) for d in registry.devices.values()],
-        "alerts": [alert_dict(a) for a in reversed(list(analyzer.alerts.alerts)[-_ALERTS_SHOWN:])],
+        "devices": devices,
+        "alerts": alerts[:_ALERTS_SHOWN],
+        "health": assess(
+            packets=stats.packets,
+            alerts=alerts,
+            devices=devices,
+            services=stats.in_use,
+            tls_versions=stats.tls_versions,
+            dns_queries=stats.dns_queries,
+            dns_failures=stats.dns_failures,
+        ),
     }
 
 

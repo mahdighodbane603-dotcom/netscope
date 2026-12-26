@@ -38,9 +38,12 @@ class Recorder:
         # Copy under the lock, write without it: the dashboard never waits for the disk.
         with session.lock:
             analyzer = session.analyzer
-            connections, dns = analyzer.flows.drain()
+            connections, dns, tls = analyzer.flows.drain()
+            activity, services = analyzer.activity.drain()
             devices = list(analyzer.devices.devices.values())
-            versions = {a.id: (a.last_seen, a.reviewed) for a in analyzer.alerts.alerts}
+            versions = {
+                a.id: (a.last_seen, a.reviewed, a.muted, a.verdict) for a in analyzer.alerts.alerts
+            }
             changed = [
                 a for a in analyzer.alerts.alerts if self._saved_alerts.get(a.id) != versions[a.id]
             ]
@@ -58,6 +61,9 @@ class Recorder:
                 error=session.error,
                 connections=connections,
                 dns=dns,
+                tls=tls,
+                activity=activity,
+                services=services,
                 devices=devices,
                 alerts=changed,
                 update_inventory=session.mode in REAL_MODES,

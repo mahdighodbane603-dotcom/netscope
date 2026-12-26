@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict
 
+from netscope.activity import Activity, ServiceUse
 from netscope.db.database import Database
-from netscope.flows import Connection, DnsRecord
+from netscope.detectors import Rule
+from netscope.flows import Connection, DnsRecord, TlsRecord
 from netscope.models import Alert, Device
+from netscope.netutil import is_group_address, is_local
 
 DAY = 86_400
 
@@ -20,6 +23,14 @@ CONNECTION_SORTS = {
     "recent": "last_seen DESC",
 }
 DNS_SORTS = {"queries": "queries DESC", "failures": "failures DESC", "recent": "last_seen DESC"}
+TLS_SORTS = {
+    "connections": "connections DESC",
+    "oldest": "iif(version = 0, 1, 0), version, connections DESC",
+    "recent": "last_seen DESC",
+}
+# What can be exported in full, one row after the other.
+EXPORTS = ("connections", "dns_records", "tls_records")
+DEMO_MUTE = "demo/"  # so that muting something in the demo never hides a real alert
 
 _SESSION_SUMMARY = """
     SELECT s.*,
@@ -59,6 +70,9 @@ class Repository:
         devices: Sequence[Device],
         alerts: Iterable[Alert],
         update_inventory: bool,
+        tls: Iterable[TlsRecord] = (),
+        activity: Iterable[Activity] = (),
+        services: Iterable[ServiceUse] = (),
     ) -> None:
         """Writes everything new since the last call in one transaction."""
         ended = None if status in ("running", "ready") else time.time()
@@ -72,10 +86,16 @@ class Repository:
                 return  # deleted by the user in the meantime
             tx.executemany(
                 "INSERT INTO connections (session_id, client_ip, server_ip, server_port, "
-                "transport, service, packets, bytes_sent, bytes_received, first_seen, last_seen) "
+                "transport, service, packets, bytes_sent, bytes_received, first_seen, last_seen, "
+                "server_name, has_content) "
                 "VALUES (:session_id, :client_ip, :server_ip, :server_port, :transport, :service, "
-                ":packets, :bytes_sent, :bytes_received, :first_seen, :last_seen) "
+                ":packets, :bytes_sent, :bytes_received, :first_seen, :last_seen, :server_name, "
+                ":has_content) "
                 "ON CONFLICT DO UPDATE SET packets = packets + excluded.packets, "
+                "server_name = iif(excluded.server_name = '', server_name, excluded.server_name), "
+                "has_content = max(has_content, excluded.has_content), "
+                # Known from the name in the greeting, which later packets do not repeat.
+                "service = iif(service = 'DNS over HTTPS', service, excluded.service), "
                 "bytes_sent = bytes_sent + excluded.bytes_sent, "
                 "bytes_received = bytes_received + excluded.bytes_received, "
                 "first_seen = min(first_seen, excluded.first_seen), "
@@ -93,10 +113,13 @@ class Repository:
                 ({"session_id": session_id, **asdict(r)} for r in dns),
             )
             tx.executemany(
-                "INSERT INTO session_devices VALUES (:session_id, :mac, :ips, :vendor, :hostname, "
-                ":label, :role, :bytes_sent, :bytes_received, :first_seen, :last_seen) "
+                "INSERT INTO session_devices (session_id, mac, ips, vendor, hostname, label, role, "
+                "trusted, bytes_sent, bytes_received, first_seen, last_seen) VALUES (:session_id, "
+                ":mac, :ips, :vendor, :hostname, :label, :role, :trusted, :bytes_sent, "
+                ":bytes_received, :first_seen, :last_seen) "
                 "ON CONFLICT DO UPDATE SET ips = excluded.ips, hostname = excluded.hostname, "
-                "label = excluded.label, role = excluded.role, bytes_sent = excluded.bytes_sent, "
+                "label = excluded.label, trusted = excluded.trusted, "
+                "role = excluded.role, bytes_sent = excluded.bytes_sent, "
                 "bytes_received = excluded.bytes_received, last_seen = excluded.last_seen",
                 (
                     {"session_id": session_id, **asdict(d), "ips": json.dumps(d.ips)}
@@ -105,13 +128,39 @@ class Repository:
             )
             tx.executemany(
                 "INSERT INTO alerts (session_id, number, kind, severity, title, summary, evidence, "
-                "why, benign, next_steps, first_seen, last_seen, reviewed) VALUES (:session_id, "
+                "why, benign, next_steps, first_seen, last_seen, reviewed, key, muted, verdict) "
+                "VALUES (:session_id, "
                 ":id, :kind, :severity, :title, :summary, :evidence, :why, :benign, :next_steps, "
-                ":ts, :last_seen, :reviewed) ON CONFLICT DO UPDATE SET "
+                ":ts, :last_seen, :reviewed, :key, :muted, :verdict) ON CONFLICT DO UPDATE SET "
                 "severity = excluded.severity, title = excluded.title, summary = excluded.summary, "
                 "evidence = excluded.evidence, last_seen = excluded.last_seen, "
-                "reviewed = excluded.reviewed",
+                "reviewed = excluded.reviewed, muted = excluded.muted, "
+                "verdict = excluded.verdict",
                 (_alert_row(session_id, a) for a in alerts),
+            )
+            tx.executemany(
+                "INSERT INTO tls_records (session_id, client_ip, server_ip, server_port, name, "
+                "version, connections, first_seen, last_seen) VALUES (:session_id, :client_ip, "
+                ":server_ip, :server_port, :name, :version, :connections, :first_seen, :last_seen) "
+                "ON CONFLICT DO UPDATE SET connections = connections + excluded.connections, "
+                "version = CASE WHEN version = 0 OR excluded.version = 0 "
+                "THEN max(version, excluded.version) ELSE min(version, excluded.version) END, "
+                "last_seen = max(last_seen, excluded.last_seen)",
+                ({"session_id": session_id, **asdict(r)} for r in tls),
+            )
+            tx.executemany(
+                "INSERT INTO device_activity VALUES (:session_id, :mac, :start, :bytes_sent, "
+                ":bytes_received, :packets) ON CONFLICT DO UPDATE SET "
+                "bytes_sent = bytes_sent + excluded.bytes_sent, "
+                "bytes_received = bytes_received + excluded.bytes_received, "
+                "packets = packets + excluded.packets",
+                ({"session_id": session_id, **asdict(a)} for a in activity),
+            )
+            tx.executemany(
+                "INSERT INTO device_services VALUES (:session_id, :mac, :service, :bytes, "
+                ":first_seen, :last_seen) ON CONFLICT DO UPDATE SET "
+                "bytes = bytes + excluded.bytes, last_seen = max(last_seen, excluded.last_seen)",
+                ({"session_id": session_id, **asdict(s)} for s in services),
             )
             if update_inventory:
                 _save_inventory(tx, devices)
@@ -149,7 +198,8 @@ class Repository:
             "connections",
             session_id,
             "client_ip LIKE :like ESCAPE '\\' OR server_ip LIKE :like ESCAPE '\\' "
-            "OR service LIKE :like ESCAPE '\\' OR server_port = :search",
+            "OR service LIKE :like ESCAPE '\\' OR server_name LIKE :like ESCAPE '\\' "
+            "OR server_port = :search",
             CONNECTION_SORTS[sort],
             search,
             limit,
@@ -164,6 +214,21 @@ class Repository:
             session_id,
             "client_ip LIKE :like ESCAPE '\\' OR name LIKE :like ESCAPE '\\'",
             DNS_SORTS[sort],
+            search,
+            limit,
+            offset,
+        )
+
+    def tls_records(
+        self, session_id: int, *, search: str = "", sort: str = "connections", limit: int,
+        offset: int,
+    ) -> tuple[int, list[dict]]:  # fmt: skip
+        return self._page(
+            "tls_records",
+            session_id,
+            "client_ip LIKE :like ESCAPE '\\' OR server_ip LIKE :like ESCAPE '\\' "
+            "OR name LIKE :like ESCAPE '\\'",
+            TLS_SORTS[sort],
             search,
             limit,
             offset,
@@ -191,7 +256,7 @@ class Repository:
             "SELECT * FROM session_devices WHERE session_id = ? ORDER BY first_seen, mac",
             (session_id,),
         )
-        return [{**row, "ips": json.loads(row["ips"])} for row in rows]
+        return [_device_row(row) for row in rows]
 
     def alerts(self, session_id: int) -> list[dict]:
         rows = self._db.query(
@@ -204,6 +269,7 @@ class Repository:
                 **row,
                 **{field: json.loads(row[field]) for field in decoded},
                 "reviewed": bool(row["reviewed"]),
+                "muted": bool(row["muted"]),
             }
             for row in rows
         ]
@@ -225,16 +291,249 @@ class Repository:
         )
         return {key: json.loads(value) for key, value in rows[0].items()} if rows else None
 
+    # -- summaries of one session ------------------------------------------------
+
+    def services(self, session_id: int, *, in_use: bool = False) -> dict[str, int]:
+        """Traffic per service, largest first. `in_use` leaves out mere knocking on ports."""
+        rows = self._db.query(
+            "SELECT service, sum(bytes_sent + bytes_received) AS bytes FROM connections "
+            "WHERE session_id = ? AND has_content >= ? GROUP BY service ORDER BY bytes DESC",
+            (session_id, in_use),
+        )
+        return {row["service"]: row["bytes"] for row in rows}
+
+    def dns_totals(self, session_id: int) -> dict[str, int]:
+        return self._db.query(
+            "SELECT coalesce(sum(queries), 0) AS queries, coalesce(sum(failures), 0) AS failures, "
+            "count(DISTINCT client_ip) AS clients FROM dns_records WHERE session_id = ?",
+            (session_id,),
+        )[0]
+
+    def tls_versions(self, session_id: int) -> dict[int, int]:
+        rows = self._db.query(
+            "SELECT version, sum(connections) AS n FROM tls_records WHERE session_id = ? "
+            "GROUP BY version",
+            (session_id,),
+        )
+        return {row["version"]: row["n"] for row in rows}
+
+    def unnamed_tls(self, session_id: int) -> int:
+        return self._db.query(
+            "SELECT coalesce(sum(connections), 0) AS n FROM tls_records "
+            "WHERE session_id = ? AND name = ''",
+            (session_id,),
+        )[0]["n"]
+
+    def connections_by_service(self, session_id: int, services: Sequence[str]) -> list[dict]:
+        marks = ", ".join("?" * len(services))
+        return self._db.query(
+            "SELECT client_ip, server_ip, max(server_name) AS server_name, service, "
+            "sum(bytes_sent + bytes_received) AS bytes FROM connections "
+            f"WHERE session_id = ? AND service IN ({marks}) "
+            "GROUP BY client_ip, server_ip, service ORDER BY bytes DESC LIMIT 100",
+            (session_id, *services),
+        )
+
+    def remote_hosts(self, session_id: int) -> dict[str, dict]:
+        """Internet addresses with their traffic, seen from the local side, largest first."""
+        hosts: dict[str, dict] = {}
+        for row in self._db.query(
+            "SELECT client_ip, server_ip, max(server_name) AS name, "
+            "group_concat(DISTINCT service) AS services, sum(bytes_sent) AS sent, "
+            "sum(bytes_received) AS received FROM connections WHERE session_id = ? "
+            "GROUP BY client_ip, server_ip",
+            (session_id,),
+        ):
+            outgoing = not is_local(row["server_ip"])
+            ip = row["server_ip"] if outgoing else row["client_ip"]
+            if is_local(ip) or is_group_address(ip):
+                continue
+            host = hosts.setdefault(
+                ip, {"ip": ip, "name": "", "services": "", "bytes_sent": 0, "bytes_received": 0}
+            )
+            host["name"] = host["name"] or (row["name"] if outgoing else "")
+            host["services"] = host["services"] or row["services"]
+            host["bytes_sent"] += row["sent"] if outgoing else row["received"]
+            host["bytes_received"] += row["received"] if outgoing else row["sent"]
+        ordered = sorted(hosts.values(), key=lambda h: -(h["bytes_sent"] + h["bytes_received"]))
+        return {host["ip"]: host for host in ordered}
+
+    def names(self, session_id: int) -> dict[str, dict]:
+        """Names looked up or greeted, most used first."""
+        rows = self._db.query(
+            "SELECT name, sum(n) AS count FROM ("
+            "SELECT name, queries AS n FROM dns_records WHERE session_id = :id UNION ALL "
+            "SELECT name, connections FROM tls_records WHERE session_id = :id AND name <> '') "
+            "GROUP BY name ORDER BY count DESC, name",
+            {"id": session_id},
+        )
+        return {row["name"]: row for row in rows}
+
+    def all_rows(self, table: str, session_id: int, size: int = 5000) -> Iterator[dict]:
+        """Every row of a large table without holding them all in memory."""
+        if table not in EXPORTS:
+            raise ValueError(table)
+        last = 0
+        while rows := self._db.query(
+            f"SELECT * FROM {table} WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?",
+            (session_id, last, size),
+        ):
+            yield from rows
+            last = rows[-1]["id"]
+
+    # -- one device --------------------------------------------------------------
+
+    def session_device(self, session_id: int, mac: str) -> dict | None:
+        rows = self._db.query(
+            "SELECT * FROM session_devices WHERE session_id = ? AND mac = ?", (session_id, mac)
+        )
+        return _device_row(rows[0]) if rows else None
+
+    def device_activity(self, session_id: int, mac: str) -> list[dict]:
+        return self._db.query(
+            "SELECT start, bytes_sent, bytes_received FROM device_activity "
+            "WHERE session_id = ? AND mac = ? ORDER BY start",
+            (session_id, mac),
+        )
+
+    def device_services(self, session_id: int, mac: str) -> list[dict]:
+        return self._db.query(
+            "SELECT service, bytes, first_seen, last_seen FROM device_services "
+            "WHERE session_id = ? AND mac = ? ORDER BY bytes DESC",
+            (session_id, mac),
+        )
+
+    def device_connections(self, session_id: int, ips: Sequence[str], limit: int) -> list[dict]:
+        marks = ", ".join("?" * len(ips)) or "''"
+        return self._db.query(
+            f"SELECT * FROM connections WHERE session_id = ? AND (client_ip IN ({marks}) "
+            f"OR server_ip IN ({marks})) ORDER BY bytes_sent + bytes_received DESC, id LIMIT ?",
+            (session_id, *ips, *ips, limit),
+        )
+
+    def device_names(self, session_id: int, ips: Sequence[str], limit: int) -> list[dict]:
+        marks = ", ".join("?" * len(ips)) or "''"
+        return self._db.query(
+            "SELECT name, sum(queries) AS queries, sum(failures) AS failures FROM dns_records "
+            f"WHERE session_id = ? AND client_ip IN ({marks}) GROUP BY name "
+            "ORDER BY queries DESC, name LIMIT ?",
+            (session_id, *ips, limit),
+        )
+
+    def learned_activity(self, since: float) -> tuple[list[dict], list[dict]]:
+        """Activity and services of every device in real captures, for `activity.learn`."""
+        rows = self._db.query(
+            "SELECT mac, start, sum(bytes_sent + bytes_received) AS bytes FROM device_activity "
+            "WHERE start >= ? AND session_id IN (SELECT id FROM sessions WHERE mode = 'live') "
+            "GROUP BY mac, start",
+            (since,),
+        )
+        services = self._db.query(
+            "SELECT DISTINCT mac, service FROM device_services WHERE last_seen >= ? "
+            "AND session_id IN (SELECT id FROM sessions WHERE mode = 'live')",
+            (since,),
+        )
+        return rows, services
+
+    def known_names(self) -> set[str]:
+        """Every name a device has or had, for the privacy mask."""
+        rows = self._db.query(
+            "SELECT hostname AS name FROM session_devices UNION "
+            "SELECT label FROM session_devices UNION SELECT hostname FROM devices UNION "
+            "SELECT label FROM devices"
+        )
+        return {row["name"] for row in rows} - {""}
+
     # -- changes made by the user ------------------------------------------------
 
-    def review_alert(self, session_id: int, number: int, reviewed: bool) -> bool:
+    def judge_alert(self, session_id: int, number: int, reviewed: bool, verdict: str) -> bool:
         with self._db.transaction() as tx:
             return bool(
                 tx.execute(
-                    "UPDATE alerts SET reviewed = ? WHERE session_id = ? AND number = ?",
-                    (reviewed, session_id, number),
+                    "UPDATE alerts SET reviewed = ?, verdict = ? "
+                    "WHERE session_id = ? AND number = ?",
+                    (reviewed, verdict, session_id, number),
                 ).rowcount
             )
+
+    def alert_origin(self, session_id: int, number: int) -> dict | None:
+        rows = self._db.query(
+            "SELECT key, kind, title, reviewed, verdict, "
+            "(SELECT mode FROM sessions WHERE id = session_id) AS mode "
+            "FROM alerts WHERE session_id = ? AND number = ?",
+            (session_id, number),
+        )
+        return rows[0] if rows else None
+
+    def mutes(self) -> list[dict]:
+        rows = self._db.query(
+            "SELECT * FROM mutes WHERE until IS NULL OR until > ? ORDER BY created_at DESC, id",
+            (time.time(),),
+        )
+        return [
+            {**row, "key": row["key"].removeprefix(DEMO_MUTE), "demo": row["key"] != key}
+            for row in rows
+            for key in (row["key"].removeprefix(DEMO_MUTE),)
+        ]
+
+    def mutes_for(self, demo: bool) -> dict[str, float | None]:
+        return {row["key"]: row["until"] for row in self.mutes() if row["demo"] == demo}
+
+    def add_mute(self, key: str, demo: bool, title: str, until: float | None) -> None:
+        with self._db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO mutes (key, title, until, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT DO UPDATE SET until = excluded.until, title = excluded.title",
+                (DEMO_MUTE * demo + key, title, until, time.time()),
+            )
+            _mark_muted(tx, key, demo, True)
+
+    def remove_mute(self, *, mute_id: int = 0, key: str = "", demo: bool = False) -> bool:
+        with self._db.transaction() as tx:
+            row = tx.execute(
+                "SELECT id, key FROM mutes WHERE id = ? OR key = ?",
+                (mute_id, DEMO_MUTE * demo + key),
+            ).fetchone()
+            if row is None:
+                return False
+            tx.execute("DELETE FROM mutes WHERE id = ?", (row[0],))
+            _mark_muted(tx, row[1].removeprefix(DEMO_MUTE), row[1].startswith(DEMO_MUTE), False)
+        return True
+
+    def feedback(self) -> list[dict]:
+        """How often each kind of alert turned out to be a false alarm."""
+        return self._db.query(
+            "SELECT kind, count(*) AS alerts, sum(verdict = 'false_alarm') AS false_alarms "
+            "FROM alerts WHERE session_id IN (SELECT id FROM sessions WHERE mode <> 'demo') "
+            "GROUP BY kind ORDER BY kind"
+        )
+
+    def rules(self) -> list[Rule]:
+        rows = self._db.query("SELECT * FROM rules ORDER BY id")
+        return [Rule(**{**row, "enabled": bool(row["enabled"])}) for row in rows]
+
+    def save_rule(self, rule: Rule) -> int:
+        """Adds a rule, or replaces it if it has an id. Returns 0 if that id is unknown."""
+        values = asdict(rule)
+        with self._db.transaction() as tx:
+            if rule.id == 0:
+                return tx.execute(
+                    "INSERT INTO rules (name, kind, value, device, from_hour, to_hour, severity, "
+                    "enabled) VALUES (:name, :kind, :value, :device, :from_hour, :to_hour, "
+                    ":severity, :enabled)",
+                    values,
+                ).lastrowid
+            changed = tx.execute(
+                "UPDATE rules SET name = :name, kind = :kind, value = :value, device = :device, "
+                "from_hour = :from_hour, to_hour = :to_hour, severity = :severity, "
+                "enabled = :enabled WHERE id = :id",
+                values,
+            ).rowcount
+        return rule.id if changed else 0
+
+    def delete_rule(self, rule_id: int) -> bool:
+        with self._db.transaction() as tx:
+            return bool(tx.execute("DELETE FROM rules WHERE id = ?", (rule_id,)).rowcount)
 
     def delete_session(self, session_id: int) -> bool:
         with self._db.transaction() as tx:
@@ -246,9 +545,9 @@ class Repository:
 
     def known_devices(self) -> dict[str, Device]:
         return {
-            row["mac"]: Device(**row)
+            row["mac"]: Device(**{**row, "trusted": bool(row["trusted"])})
             for row in self._db.query(
-                "SELECT mac, first_seen, last_seen, vendor, hostname, label FROM devices"
+                "SELECT mac, first_seen, last_seen, vendor, hostname, label, trusted FROM devices"
             )
         }
 
@@ -352,9 +651,14 @@ class Repository:
                 (cutoff,),
             ).rowcount
             # A capture running for weeks also has to let go of its oldest records.
-            for table in ("connections", "dns_records", "alerts"):
+            tx.execute("DELETE FROM mutes WHERE until < ?", (now or time.time(),))
+            for table, moment in (
+                ("connections", "last_seen"), ("dns_records", "last_seen"), ("alerts", "last_seen"),
+                ("tls_records", "last_seen"), ("device_services", "last_seen"),
+                ("device_activity", "start"),
+            ):  # fmt: skip
                 tx.execute(
-                    f"DELETE FROM {table} WHERE last_seen < ? AND session_id IN "
+                    f"DELETE FROM {table} WHERE {moment} < ? AND session_id IN "
                     "(SELECT id FROM sessions WHERE mode = 'live' AND status = 'running')",
                     (cutoff,),
                 )
@@ -364,10 +668,27 @@ class Repository:
 
 def _save_inventory(tx, devices: Iterable[Device]) -> None:
     tx.executemany(
-        "INSERT INTO devices (mac, vendor, hostname, label, first_seen, last_seen) "
-        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET hostname = excluded.hostname, "
-        "label = excluded.label, last_seen = max(last_seen, excluded.last_seen)",
-        [(d.mac, d.vendor, d.hostname, d.label, d.first_seen, d.last_seen) for d in devices],
+        "INSERT INTO devices (mac, vendor, hostname, label, trusted, first_seen, last_seen) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET hostname = excluded.hostname, "
+        "label = excluded.label, trusted = excluded.trusted, "
+        "last_seen = max(last_seen, excluded.last_seen)",
+        [
+            (d.mac, d.vendor, d.hostname, d.label, d.trusted, d.first_seen, d.last_seen)
+            for d in devices
+        ],
+    )
+
+
+def _device_row(row: dict) -> dict:
+    return {**row, "ips": json.loads(row["ips"]), "trusted": bool(row["trusted"])}
+
+
+def _mark_muted(tx, key: str, demo: bool, muted: bool) -> None:
+    """Alerts that are already stored follow the change."""
+    tx.execute(
+        "UPDATE alerts SET muted = ? WHERE (key = ? OR 'kind:' || kind = ?) "
+        "AND session_id IN (SELECT id FROM sessions WHERE (mode = 'demo') = ?)",
+        (muted, key, key, demo),
     )
 
 

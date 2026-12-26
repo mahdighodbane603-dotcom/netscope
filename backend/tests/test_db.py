@@ -6,14 +6,18 @@ import time
 import pytest
 
 from helpers import INTERNET, LAPTOP, LAPTOP_MAC, ROUTER_MAC, data, dns, syn
+from netscope.activity import Activity, ServiceUse
 from netscope.db import Database, DatabaseVersionError, Repository
 from netscope.db.database import load_migrations
 from netscope.db.repository import CONNECTION_SORTS, DAY, DNS_SORTS
-from netscope.flows import Connection, DnsRecord, FlowTracker
+from netscope.flows import Connection, DnsRecord, FlowTracker, TlsRecord
 from netscope.models import Alert, Device, Evidence, Severity
 
 NOW = time.time()
-TABLES = {"sessions", "devices", "session_devices", "connections", "dns_records", "alerts"}
+TABLES = {
+    "sessions", "devices", "session_devices", "connections", "dns_records", "alerts",
+    "tls_records", "device_activity", "device_services",
+}  # fmt: skip
 
 
 def alert(number=1, last_seen=NOW):
@@ -43,6 +47,9 @@ def fill(repository, status="finished", mode="live", seen=NOW):
         dns=[DnsRecord(LAPTOP, "a.example", "A", seen, seen, 1, 1, 0)],
         devices=[Device(LAPTOP_MAC, seen, seen, [LAPTOP])],
         alerts=[alert(last_seen=seen)],
+        tls=[TlsRecord(LAPTOP, INTERNET, 443, "a.example", seen, seen, 772, 1)],
+        activity=[Activity(LAPTOP_MAC, int(seen), 10, 20, 2)],
+        services=[ServiceUse(LAPTOP_MAC, "HTTPS", seen, seen, 30)],
     )
     return session_id
 
@@ -110,16 +117,16 @@ class TestFlowTracker:
         flows = FlowTracker()
         flows.add(syn(1, src=LAPTOP, dst=INTERNET, port=443))
         flows.add(data(2, 1000))
-        (connection,), _ = flows.drain()
+        (connection,), *_ = flows.drain()
         assert (connection.client_ip, connection.server_ip) == (LAPTOP, INTERNET)
         assert (connection.bytes_sent, connection.bytes_received) == (60, 1000)
         assert (connection.first_seen, connection.last_seen, connection.packets) == (1, 2, 2)
-        assert flows.drain() == ([], [])
+        assert flows.drain() == ([], [], [])
 
     def test_high_server_port_is_recognised_by_the_handshake(self):
         flows = FlowTracker()
         flows.add(syn(1, src=LAPTOP, dst=INTERNET, port=50001))
-        (connection,), _ = flows.drain()
+        (connection,), *_ = flows.drain()
         assert connection.server_port == 50001
 
     def test_dns_counts(self):
@@ -127,7 +134,7 @@ class TestFlowTracker:
         flows.add(dns(1, "a.example"))
         flows.add(dns(2, "a.example", response=True, rcode=3))
         flows.add(dns(3, "mdns.example", port=5353))
-        _, (record,) = flows.drain()
+        _, (record,), _ = flows.drain()
         assert (record.client_ip, record.queries, record.answers, record.failures) == (
             LAPTOP, 1, 1, 1,
         )  # fmt: skip

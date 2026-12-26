@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+from collections.abc import Iterable
 from typing import Any
 
 _MAC = re.compile(r"\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", re.I)
@@ -19,7 +20,7 @@ _DOMAIN = re.compile(r"(?<![\w.-])(?:[^\s.,:;()]+\.)+[a-z][a-z0-9-]+(?![\w-])", 
 _STAND_IN = re.compile(r"\b(?:MAC|IP|name)-[0-9a-f]{6}\b")
 
 # Fields that hold nothing but a name, whatever it looks like.
-_NAME_FIELDS = {"hostname", "label", "name", "source"}
+_NAME_FIELDS = {"hostname", "label", "name", "source", "server_name"}
 # Fields the interface depends on; they never contain network data.
 _SAFE_FIELDS = {
     "mode",
@@ -31,6 +32,12 @@ _SAFE_FIELDS = {
     "vendor",
     "protocol",
     "service",
+    "services",
+    "country",
+    "code",
+    "provider",
+    "verdict",
+    "level",
     "size",
     "time",
 }
@@ -41,6 +48,15 @@ class Redactor:
         # A random salt per run: stand-ins cannot be reversed by hashing guesses.
         self._salt = secrets.token_bytes(16)
         self._originals: dict[str, str] = {}
+        self._names: frozenset[str] = frozenset()
+        self._known: re.Pattern | None = None
+
+    def remember(self, names: Iterable[str]) -> None:
+        """Device names also appear inside sentences, where only a list can find them."""
+        new = self._names | {name for name in names if len(name) > 1}
+        if new != self._names:
+            options = "|".join(re.escape(n) for n in sorted(new, key=len, reverse=True))
+            self._names, self._known = new, re.compile(rf"(?<!\w)(?:{options})(?!\w)", re.I)
 
     def apply(self, value: Any, field: str = "") -> Any:
         if isinstance(value, dict):
@@ -51,6 +67,8 @@ class Redactor:
             return value
         if field in _NAME_FIELDS:
             return self._stand_in("name", value)
+        if self._known:
+            value = self._known.sub(lambda m: self._stand_in("name", m[0]), value)
         for pattern, prefix in (
             (_MAC, "MAC"),
             (_IPV4, "IP"),

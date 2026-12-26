@@ -121,6 +121,12 @@ class Lookups:
         self._db = database
         self._session_id = session_id
         self._redactor = redactor
+        if redactor:
+            rows = database.query(
+                "SELECT hostname AS name FROM session_devices "
+                "UNION SELECT label FROM session_devices"
+            )
+            redactor.remember(row["name"] for row in rows)
 
     def run(self, name: str, arguments: dict[str, Any]) -> Table:
         """Raises ValueError when the lookup does not exist or an argument is wrong."""
@@ -135,9 +141,6 @@ class Lookups:
         """Hides addresses and known device names in something the user typed."""
         if not self._redactor:
             return text
-        for name in sorted(set(self._names().values()), key=len, reverse=True):
-            stand_in = self._redactor.apply(name, "name")
-            text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", stand_in, text, flags=re.I)
         return self._redactor.apply(text)
 
     # -- lookups -----------------------------------------------------------------

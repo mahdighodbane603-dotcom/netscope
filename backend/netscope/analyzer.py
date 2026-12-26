@@ -6,16 +6,21 @@ shown, so live capture, PCAP files and demo mode all share exactly this path.
 
 from __future__ import annotations
 
+import time
 from collections import deque
 from collections.abc import Iterable
 
+from netscope.activity import ActivityTracker, Baseline
 from netscope.config import Thresholds
 from netscope.decoder import decode
 from netscope.detectors import (
     ArpSpoofDetector,
+    BehaviourDetector,
     Detector,
     NewDeviceDetector,
     PortScanDetector,
+    Rule,
+    RuleDetector,
     SuspiciousDnsDetector,
     TrafficSpikeDetector,
 )
@@ -23,12 +28,18 @@ from netscope.devices import DeviceRegistry
 from netscope.flows import FlowTracker
 from netscope.models import Alert, Packet, RawFrame
 from netscope.stats import TrafficStats
+from netscope.tls import HelloReader
+
+_BIGGEST_EMPTY = 134  # Ethernet, IP and TCP headers with every option
 
 
 class AlertBook:
     """Keeps alerts, merging repeats of the same ongoing activity."""
 
-    def __init__(self, merge_seconds: float, limit: int = 500) -> None:
+    def __init__(
+        self, merge_seconds: float, limit: int = 500, mutes: dict[str, float | None] | None = None
+    ) -> None:
+        self.mutes = mutes or {}  # key -> until when, None without an end
         self._merge = merge_seconds
         self.alerts: deque[Alert] = deque(maxlen=limit)
         self._latest: dict[str, Alert] = {}
@@ -41,13 +52,28 @@ class AlertBook:
             current.last_seen = max(current.last_seen, alert.ts)
             current.severity, current.title = alert.severity, alert.title
             current.summary, current.evidence = alert.summary, alert.evidence
+            current.muted = self.is_muted(current)  # a mute may have run out
             return
         alert.id, alert.last_seen = self._next_id, alert.ts
+        alert.muted = self.is_muted(alert)
         self._next_id += 1
         self.alerts.append(alert)
         self._latest[alert.key] = alert
         if len(self._latest) > 2 * (self.alerts.maxlen or 500):
             self._latest = {a.key: a for a in self.alerts}
+
+    def is_muted(self, alert: Alert) -> bool:
+        """Muted alerts are still recorded, but nobody is bothered with them."""
+        now = time.time()
+        return any(
+            key in self.mutes and (self.mutes[key] is None or self.mutes[key] > now)
+            for key in (alert.key, f"kind:{alert.kind}")
+        )
+
+    def change_mutes(self, mutes: dict[str, float | None]) -> None:
+        self.mutes = mutes
+        for alert in self.alerts:
+            alert.muted = self.is_muted(alert)
 
     def get(self, alert_id: int) -> Alert | None:
         return next((a for a in self.alerts if a.id == alert_id), None)
@@ -62,13 +88,22 @@ class Analyzer:
         gateway_ip: str = "",
         own_macs: frozenset[str] = frozenset(),
         keep_all: bool = False,
+        baselines: dict[str, Baseline] | None = None,
+        rules: Iterable[Rule] = (),
+        mutes: dict[str, float | None] | None = None,
     ) -> None:
         thresholds = thresholds or Thresholds()
         self.stats = TrafficStats(keep_all=keep_all)
         self.devices = DeviceRegistry(gateway_ip, own_macs)
-        self.alerts = AlertBook(thresholds.merge_seconds)
+        self.alerts = AlertBook(thresholds.merge_seconds, mutes=mutes)
         self.flows = FlowTracker()
+        self.activity = ActivityTracker()
         self.undecodable = 0
+        self._hellos = HelloReader()
+        self.rules = RuleDetector(rules, self.devices.name_of)
+        self.behaviour = BehaviourDetector(
+            thresholds, baselines or {}, self.devices.name_of, self.devices.is_gateway_mac
+        )
         self._new_device = NewDeviceDetector(thresholds, known_macs)
         self._detectors: list[Detector] = [
             self._new_device,
@@ -76,6 +111,8 @@ class Analyzer:
             TrafficSpikeDetector(thresholds),
             ArpSpoofDetector(thresholds, self.devices.is_gateway),
             SuspiciousDnsDetector(thresholds),
+            self.rules,
+            self.behaviour,
         ]
 
     def feed(self, frame: RawFrame) -> None:
@@ -86,9 +123,14 @@ class Analyzer:
             self.process(packet)
 
     def process(self, packet: Packet) -> None:
+        packet.has_content = packet.payload is not None or packet.length > _BIGGEST_EMPTY
+        if packet.payload is not None:
+            packet.tls = self._hellos.read(packet)
+            packet.payload = None  # contents end here
         self.devices.observe(packet)
         self.stats.add(packet, self.devices.gateway_mac)
         self.flows.add(packet)
+        self.activity.add(packet, self.devices)
         for detector in self._detectors:
             for alert in detector.inspect(packet):
                 self.alerts.add(alert)

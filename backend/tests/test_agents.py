@@ -271,7 +271,7 @@ class TestAgents:
 
     def test_triage_without_open_alerts_does_not_need_the_model(self, world):
         for number in (1, 2):
-            world.repository.review_alert(world.session_id, number, True)
+            world.repository.judge_alert(world.session_id, number, True, "")
         model = MockModel()
         assert world.run(model, "triage")["answer"] == "[]"
         assert model.requests == []

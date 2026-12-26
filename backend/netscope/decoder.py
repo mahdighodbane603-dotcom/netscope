@@ -12,6 +12,7 @@ packet when only the upper layers are damaged.
 
 from __future__ import annotations
 
+import re
 import socket
 import struct
 
@@ -30,6 +31,9 @@ _DNS_TYPES = {
 # libpcap link types we understand besides Ethernet.
 _LINK_NULL, _LINK_ETHERNET, _LINK_LINUX_SLL = 0, 1, 113
 _LINK_RAW_IP = {12, 14, 101, 228, 229}
+_MAX_ANSWERS = 20
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}", re.I)
+
 SUPPORTED_LINKTYPES = {_LINK_NULL, _LINK_ETHERNET, _LINK_LINUX_SLL} | _LINK_RAW_IP
 
 
@@ -125,20 +129,26 @@ def _decode_transport(data: memoryview, packet: Packet) -> None:
     if packet.transport == "tcp":
         packet.src_port, packet.dst_port = struct.unpack_from("!HH", data)
         packet.syn, packet.ack = bool(data[13] & 0x02), bool(data[13] & 0x10)
+        header_len = (data[12] >> 4) * 4
+        if len(data) > header_len:
+            packet.payload = data[header_len:]
     elif packet.transport == "udp":
         packet.src_port, packet.dst_port = struct.unpack_from("!HH", data)
         ports = {packet.src_port, packet.dst_port}
         if ports & {53, 5353}:
-            packet.dns = decode_dns(bytes(data[8:]))
+            message = bytes(data[8:])
+            packet.dns = decode_dns(message)
+            if packet.src_port == 5353:
+                packet.device_name = _decode_mdns_name(message)
         elif ports == {67, 68}:
-            packet.dhcp_hostname = _decode_dhcp_hostname(bytes(data[8:]))
+            packet.device_name = _decode_dhcp_hostname(bytes(data[8:]))
 
 
 def decode_dns(message: bytes) -> DnsInfo | None:
-    """Reads the header and first question. Answers are not needed."""
+    """Reads the header, the first question and the addresses in the answer."""
     if len(message) < 12:
         return None
-    _, flags, questions = struct.unpack_from("!HHH", message)
+    _, flags, questions, answers = struct.unpack_from("!HHHH", message)
     if questions == 0:
         return None  # typical for mDNS announcements
     try:
@@ -146,12 +156,50 @@ def decode_dns(message: bytes) -> DnsInfo | None:
         (qtype,) = struct.unpack_from("!H", message, offset)
     except (struct.error, IndexError, ValueError):
         return None
+    addresses: tuple[str, ...] = ()
+    if flags & 0x8000 and answers and questions == 1:
+        found = _read_addresses(message, offset + 4, min(answers, _MAX_ANSWERS))
+        addresses = tuple(ip for _, ip in found)
     return DnsInfo(
         is_response=bool(flags & 0x8000),
         name=name.lower(),
         qtype=_DNS_TYPES.get(qtype, f"TYPE{qtype}"),
         rcode=flags & 0x000F,
+        addresses=addresses,
     )
+
+
+def _read_addresses(message: bytes, offset: int, count: int) -> list[tuple[str, str]]:
+    """(name, address) of the A and AAAA records, up to the first damaged one."""
+    found = []
+    try:
+        for _ in range(count):
+            name, offset = _read_name(message, offset)
+            kind, _, _, length = struct.unpack_from("!HHIH", message, offset)
+            data = message[offset + 10 : offset + 10 + length]
+            offset += 10 + length
+            if kind == 1 and len(data) == 4:
+                found.append((name, socket.inet_ntoa(data)))
+            elif kind == 28 and len(data) == 16:
+                found.append((name, socket.inet_ntop(socket.AF_INET6, data)))
+    except (struct.error, IndexError, ValueError):
+        pass
+    return found
+
+
+def _decode_mdns_name(message: bytes) -> str:
+    """The sender's own name, e.g. 'living-room-tv' from 'living-room-tv.local'."""
+    if len(message) < 12:
+        return ""
+    _, flags, questions, answers, authority, more = struct.unpack_from("!HHHHHH", message)
+    if questions or not flags & 0x8000:
+        return ""
+    for name, _ in _read_addresses(message, 12, min(answers + authority + more, _MAX_ANSWERS)):
+        label = name.removesuffix(".local")
+        # Phones announce random names on purpose, to avoid being recognised.
+        if label != name and "." not in label and not _UUID.fullmatch(label):
+            return label[:60]
+    return ""
 
 
 def _read_name(message: bytes, offset: int) -> tuple[str, int]:

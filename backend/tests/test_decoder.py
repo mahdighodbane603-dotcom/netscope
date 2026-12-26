@@ -90,7 +90,7 @@ def test_dhcp_hostname():
         / BOOTP(op=1)
         / DHCP(options=options)
     )
-    assert p.dhcp_hostname == "living-room-tv"
+    assert p.device_name == "living-room-tv"
 
 
 def test_other_link_types():

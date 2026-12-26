@@ -32,15 +32,26 @@ class DnsInfo:
     name: str
     qtype: str
     rcode: int
+    addresses: tuple[str, ...] = ()  # answers of a response
 
     @property
     def is_nxdomain(self) -> bool:
         return self.is_response and self.rcode == 3
 
 
+@dataclass(slots=True, frozen=True)
+class TlsHello:
+    """The unencrypted greeting of a TLS connection."""
+
+    is_server: bool
+    name: str  # server name the client asks for
+    version: int  # chosen by the server, 0 in the client's greeting
+
+
 @dataclass(slots=True)
 class Packet:
-    """Header metadata only. NetScope never keeps payload bytes."""
+    """Header metadata only. NetScope never keeps payload bytes: `payload` is a
+    view that the analyzer drops before anything else sees the packet."""
 
     ts: float
     length: int
@@ -55,7 +66,10 @@ class Packet:
     ack: bool = False
     arp: ArpInfo | None = None
     dns: DnsInfo | None = None
-    dhcp_hostname: str = ""
+    tls: TlsHello | None = None
+    device_name: str = ""  # announced by the sender through DHCP or mDNS
+    has_content: bool = False  # more than an empty handshake packet
+    payload: memoryview | None = None
 
 
 class Severity(StrEnum):
@@ -89,6 +103,8 @@ class Alert:
     last_seen: float = 0.0
     id: int = 0
     reviewed: bool = False
+    muted: bool = False
+    verdict: str = ""  # "false_alarm" if the user said so
 
 
 @dataclass(slots=True)
@@ -103,3 +119,4 @@ class Device:
     role: str = ""  # "gateway", "this device" or empty
     bytes_sent: int = 0
     bytes_received: int = 0
+    trusted: bool = False  # by the user

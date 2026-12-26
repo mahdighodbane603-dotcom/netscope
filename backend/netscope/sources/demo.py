@@ -10,27 +10,31 @@ Manufacturer prefixes are real so vendor lookup works; the rest is invented.
 
 The story repeats every ten minutes: an unknown gadget joins, scans the NAS,
 impersonates the router, smuggles data out through DNS and finally uploads a
-large amount of data. Halfway to the next round, a TV starts looking up domains
-that do not exist.
+large amount of data. In between, the thermostat does something it never did
+before: it opens a remote shell on a server on the internet. Halfway to the next
+round, a TV starts looking up domains that do not exist.
 """
 
 from __future__ import annotations
 
 import math
 import random
+import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 
 from scapy.layers.dhcp import BOOTP, DHCP
-from scapy.layers.dns import DNS, DNSQR
+from scapy.layers.dns import DNS, DNSQR, DNSRR
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.l2 import ARP, Ether
 
 from netscope.models import RawFrame
 
 CYCLE = 600  # seconds between repetitions of the story
-JOIN, SCAN, SPOOF, TUNNEL, UPLOAD, FAILED_LOOKUPS = 130, 210, 290, 380, 480, 30
+JOIN, SCAN, SPOOF, TUNNEL, SHELL, UPLOAD = 130, 210, 290, 380, 440, 480
+FAILED_LOOKUPS = 30
 
 _BROADCAST = "ff:ff:ff:ff:ff:ff"
 _MTU = 1514
@@ -55,7 +59,8 @@ PI = Host("10.20.30.18", "b8:27:eb:00:00:18", "garden-pi")
 HOME = [ROUTER, LAPTOP, PHONE, TV, NAS, PRINTER, SPEAKER, THERMOSTAT, PI]
 
 STREAMING, VIDEO_CALL, MUSIC = "203.0.113.20", "198.51.100.44", "203.0.113.77"
-DROP_SERVER = "198.51.100.200"
+DROP_SERVER, SHELL_SERVER = "198.51.100.200", "203.0.113.99"
+PRIVATE_DNS = "192.0.2.80"
 WEBSITES = [f"192.0.2.{n}" for n in range(10, 60)]
 _SITES = {
     LAPTOP: ["www.newsdaily.example", "mail.postbox.example", "docs.workspace.example",
@@ -68,6 +73,77 @@ _SITES = {
     PI: ["time.pool.example", "updates.gardenos.example"],
     NAS: ["updates.nasvendor.example", "time.pool.example"],
 }  # fmt: skip
+_ADDRESSES = {
+    name: WEBSITES[number]
+    for number, name in enumerate(sorted({name for names in _SITES.values() for name in names}))
+}
+# Documentation addresses belong to no country, so the demo map is made up as well.
+_COUNTRIES = ("US", "DE", "NL", "IE", "FR", "GB", "SE", "JP", "BR", "CA", "IN", "AU", "SG", "ZA")
+DEMO_PLACES = {
+    STREAMING: "US", VIDEO_CALL: "NL", MUSIC: "SE", DROP_SERVER: "CA", SHELL_SERVER: "SG",
+    PRIVATE_DNS: "CH",
+    **{ip: _COUNTRIES[number % len(_COUNTRIES)] for number, ip in enumerate(WEBSITES)},
+}  # fmt: skip
+
+# What "earlier sessions" say about each device: busy hours, bytes in five minutes, services.
+_HABITS = {
+    LAPTOP: (range(8, 23), 45e6, ("HTTPS", "QUIC", "SMB", "HTTP", "STUN/TURN", "DNS")),
+    PHONE: (range(7, 24), 9e6, ("HTTPS", "QUIC", "DNS over TLS", "DNS")),
+    TV: (range(17, 24), 60e6, ("HTTPS", "QUIC", "DNS")),
+    NAS: (range(0, 24), 6e6, ("HTTPS", "NTP", "DNS")),
+    PRINTER: (range(8, 19), 2e5, ("DNS",)),
+    SPEAKER: (range(7, 22), 7e6, ("HTTPS", "DNS")),
+    THERMOSTAT: (range(0, 24), 2e4, ("HTTPS", "DNS")),
+    PI: (range(0, 24), 1e4, ("NTP", "DNS")),
+}
+_HISTORY_DAYS, _STEP = 14, 300
+
+
+def invented_history(now: float) -> tuple[list[dict], list[dict]]:
+    """Two weeks of made-up activity, in the shape of the stored one, so the demo
+    can show what NetScope learns over time."""
+    return _invent(int(now) // 3600 * 3600)
+
+
+@lru_cache(maxsize=1)
+def _invent(end: int) -> tuple[list[dict], list[dict]]:
+    rng, rows = random.Random(11), []
+    steps = range(end - _HISTORY_DAYS * 86_400, end, _STEP)
+    for number, start in enumerate(steps):
+        hour = datetime.fromtimestamp(start).hour
+        for position, (host, (hours, amount, _)) in enumerate(_HABITS.items()):
+            # Now and then something happens at any hour, as in every real home.
+            if (hour in hours and rng.random() < 0.8) or (number + position) % 25 == 0:
+                size = int(amount * rng.uniform(0.4, 1.3) * (1 if hour in hours else 0.1))
+                rows.append({"mac": host.mac, "start": start, "bytes": size})
+    services = [
+        {"mac": host.mac, "service": service}
+        for host, (_, _, names) in _HABITS.items()
+        for service in names
+    ]
+    return rows, services
+
+
+def client_hello(name: str) -> bytes:
+    """The start of a TLS connection, with the server name in readable form."""
+    host = name.encode()
+    entry = struct.pack("!HBH", len(host) + 3, 0, len(host)) + host
+    extensions = struct.pack("!HH", 0, len(entry)) + entry
+    body = b"\x03\x03" + bytes(32) + b"\0" + b"\0\x02\x13\x01" + b"\x01\0"
+    return _handshake(1, body + struct.pack("!H", len(extensions)) + extensions)
+
+
+def server_hello(version: int) -> bytes:
+    legacy = min(version, 0x0303)  # TLS 1.3 calls itself 1.2 and tells the truth further down
+    body = struct.pack("!H", legacy) + bytes(32) + b"\0" + b"\x13\x01" + b"\0"
+    if version > 0x0303:
+        body += struct.pack("!HHHH", 6, 43, 2, version)
+    return _handshake(2, body)
+
+
+def _handshake(kind: int, body: bytes) -> bytes:
+    message = bytes([kind]) + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + struct.pack("!H", len(message)) + message
 
 
 def intruder(round_number: int) -> Host:
@@ -83,6 +159,11 @@ def _headers(src: Host, dst_ip: str, dst_mac: str, sport: int, dport: int, proto
         else TCP(sport=sport, dport=dport, flags=proto)
     )
     return bytes(Ether(src=src.mac, dst=dst_mac) / IP(src=src.ip, dst=dst_ip) / transport)
+
+
+def _with_length(frame: bytes) -> bytes:
+    """Corrects the length in the IP header after bytes were added."""
+    return frame[:16] + struct.pack("!H", len(frame) - 14) + frame[18:]
 
 
 def _remote(ip: str) -> Host:
@@ -134,11 +215,27 @@ class DemoNetwork:
         ask = Ether(src=client.mac, dst=ROUTER.mac) / IP(src=client.ip, dst=ROUTER.ip)
         answer = Ether(src=ROUTER.mac, dst=client.mac) / IP(src=ROUTER.ip, dst=client.ip)
         self._emit(bytes(ask / UDP(sport=sport, dport=53) / DNS(qd=question)), at=at)
+        found = []
+        if qtype == "A" and name in _ADDRESSES:
+            found = DNSRR(rrname=name, rdata=_ADDRESSES[name], ttl=300)
+        reply = DNS(qr=1, rcode=rcode, qd=question, an=found)
         self._emit(
-            bytes(answer / UDP(sport=53, dport=sport) / DNS(qr=1, rcode=rcode, qd=question)),
+            bytes(answer / UDP(sport=53, dport=sport) / reply),
             size=120,
             at=at + 0.02,
         )
+
+    def _open_tls(
+        self, client: Host, server: Host, sport: int, name: str, version=0x0304, dport=443
+    ) -> None:
+        """Handshake up to the point where everything becomes unreadable."""
+        at = self._rng.random() * 0.5
+        self._emit(_headers(client, server.ip, server.mac, sport, dport, "S"), 74, at)
+        self._emit(_headers(server, client.ip, client.mac, dport, sport, "SA"), 74, at + 0.01)
+        hello = _headers(client, server.ip, server.mac, sport, dport, "PA") + client_hello(name)
+        self._emit(_with_length(hello), at=at + 0.02)
+        reply = _headers(server, client.ip, client.mac, dport, sport, "PA") + server_hello(version)
+        self._emit(_with_length(reply), at=at + 0.03)
 
     def _arp(self, owner_ip: str, mac: str, target: Host, at: float | None = None) -> None:
         frame = Ether(src=mac, dst=target.mac) / ARP(
@@ -171,12 +268,13 @@ class DemoNetwork:
             return 0.5 + 0.5 * math.sin(second / period + phase)
 
         def browse(host: Host, rate: float) -> None:
-            site = _remote(rng.choice(WEBSITES))
-            port = rng.randint(49152, 49252)
-            self._emit(_headers(host, site.ip, site.mac, port, 443, "S"), 74)
-            self._emit(_headers(site, host.ip, host.mac, 443, port, "SA"), 74)
-            self._transfer(host, site, rate * 0.08, port, 443)
-            self._transfer(site, host, rate, 443, port, rng.choice(["tcp", "tcp", "udp"]))
+            name = rng.choice(_SITES[host])
+            site, port = _remote(_ADDRESSES[name]), rng.randint(49152, 49252)
+            proto = rng.choice(["tcp", "tcp", "udp"])
+            if proto == "tcp":
+                self._open_tls(host, site, port, name)
+            self._transfer(host, site, rate * 0.08, port, 443, proto)
+            self._transfer(site, host, rate, 443, port, proto)
 
         # Video arrives in chunks every few seconds, the way players buffer it.
         if second % 4 == 0:
@@ -193,7 +291,15 @@ class DemoNetwork:
         if second % 200 < 45:
             self._transfer(LAPTOP, NAS, 120_000 * rng.random(), 50400, 445)
         if second % 60 == 7:
-            self._transfer(THERMOSTAT, _remote(WEBSITES[0]), 900, 50500, 443)
+            name = "telemetry.homewarm.example"
+            self._open_tls(THERMOSTAT, _remote(_ADDRESSES[name]), 50500, name, 0x0303)
+            self._transfer(THERMOSTAT, _remote(_ADDRESSES[name]), 900, 50500, 443)
+        if second % 120 == 40:  # an old box that never got an update
+            name = "updates.nasvendor.example"
+            self._open_tls(NAS, _remote(_ADDRESSES[name]), 50520, name, 0x0301)
+        if second % 45 == 21:
+            self._open_tls(PHONE, _remote(PRIVATE_DNS), 50530, "dns.private.example", dport=853)
+            self._transfer(_remote(PRIVATE_DNS), PHONE, 4_000, 853, 50530)
         if second % 90 == 11:
             self._transfer(LAPTOP, PRINTER, 40_000, 50600, 80)
         if second % 64 == 3:
@@ -236,6 +342,13 @@ class DemoNetwork:
             for _ in range(2):
                 secret = "".join(rng.choices("abcdefghijklmnopqrstuvwxyz234567", k=44))
                 self._lookup(guest, f"{secret}.sync.data-relay.example", "TXT")
+
+        if SHELL <= t < SHELL + 6:
+            server = _remote(SHELL_SERVER)
+            if t == SHELL:
+                self._emit(_headers(THERMOSTAT, server.ip, server.mac, 50510, 22, "S"), 74, 0)
+            self._transfer(THERMOSTAT, server, 2_000, 50510, 22)
+            self._transfer(server, THERMOSTAT, 6_000, 22, 50510)
 
         if UPLOAD <= t < UPLOAD + 28:
             self._transfer(guest, _remote(DROP_SERVER), 2_600_000, 50700, 443)

@@ -37,5 +37,12 @@ class Thresholds:
     tunnel_entropy: float = 3.3  # bits per character; English words are near 2.5-3
     nxdomain_unique: int = 15  # distinct failed domains from one client
 
+    # Unusual behaviour: compared with what the same device did before.
+    behaviour_floor: float = 50e6  # bytes in five minutes; less is never remarkable
+    behaviour_factor: float = 4  # times the amount of its busiest five percent
+    behaviour_simple: int = 10  # a device with more services is no single-purpose device
+    behaviour_hour_floor: float = 1e6
+    behaviour_hour_days: int = 7  # days NetScope must have watched at that hour
+
     # Alerts with the same key merge if the activity resumes within this time.
     merge_seconds: float = 300

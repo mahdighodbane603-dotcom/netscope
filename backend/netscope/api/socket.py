@@ -53,6 +53,8 @@ async def _push(websocket: WebSocket, options: SocketOptions) -> None:
         while True:
             snapshot = await run_in_threadpool(state.manager.snapshot, options.window)
             if options.privacy:
+                devices = snapshot.get("devices", [])
+                state.redactor.remember(d[f] for d in devices for f in ("hostname", "label"))
                 snapshot = await run_in_threadpool(state.redactor.apply, snapshot)
             await websocket.send_json(snapshot)
             # Changed options take effect at once instead of on the next tick.

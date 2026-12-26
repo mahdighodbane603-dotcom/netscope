@@ -7,27 +7,10 @@ from typing import Literal
 
 from netscope.models import Packet
 from netscope.netutil import is_group_address, is_local
+from netscope.services import service_of
 
 Direction = Literal["download", "upload", "local"]
 DIRECTIONS: tuple[Direction, ...] = ("download", "upload", "local")
-
-_TCP_SERVICES = {
-    22: "SSH", 25: "SMTP", 53: "DNS", 80: "HTTP", 443: "HTTPS", 445: "SMB",
-    587: "SMTP", 993: "IMAPS", 3389: "RDP", 8080: "HTTP", 8443: "HTTPS",
-}  # fmt: skip
-_UDP_SERVICES = {
-    53: "DNS", 67: "DHCP", 68: "DHCP", 123: "NTP", 443: "QUIC", 1900: "SSDP",
-    3478: "STUN/TURN", 5353: "mDNS",
-}  # fmt: skip
-
-
-def service_of(packet: Packet) -> str:
-    """Names the protocol from its port. A guess: ports are only a convention."""
-    if packet.transport in ("tcp", "udp"):
-        table = _TCP_SERVICES if packet.transport == "tcp" else _UDP_SERVICES
-        name = table.get(packet.dst_port) or table.get(packet.src_port)
-        return name or f"Other {packet.transport.upper()}"
-    return {"icmp": "ICMP", "arp": "ARP", "igmp": "IGMP"}.get(packet.transport, "Other")
 
 
 class TimeSeries:
@@ -133,6 +116,8 @@ class TrafficStats:
         self.domains = BoundedCounter()
         self.dns_clients = BoundedCounter()
         self.recent_dns: deque[dict] = deque(maxlen=100)
+        self.tls_versions: Counter[int] = Counter()
+        self.in_use: Counter[str] = Counter()  # services that did more than knock
 
     def add(self, packet: Packet, gateway_mac: str = "") -> None:
         if not self.packets:
@@ -142,7 +127,10 @@ class TrafficStats:
         self.first_ts = min(self.first_ts, packet.ts)
         self.last_ts = max(self.last_ts, packet.ts)
         self.series.add(packet.ts, direction_of(packet, gateway_mac), packet.length)
-        self.protocols[service_of(packet)] += packet.length
+        service = service_of(packet)
+        self.protocols[service] += packet.length
+        if packet.has_content:
+            self.in_use[service] += packet.length
         if packet.src_ip and not is_group_address(packet.src_ip):
             self.sent.add(packet.src_ip, packet.length)
             self.hosts.add(packet.src_ip, packet.length)
@@ -151,6 +139,8 @@ class TrafficStats:
             self.hosts.add(packet.dst_ip, packet.length)
         if packet.dns and 5353 not in (packet.src_port, packet.dst_port):
             self._add_dns(packet)
+        if packet.tls and packet.tls.is_server:
+            self.tls_versions[packet.tls.version] += 1
 
     def _add_dns(self, packet: Packet) -> None:
         dns = packet.dns

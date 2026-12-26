@@ -9,7 +9,7 @@ __pycache__/
 dist/
 
 # Anything that could contain real network data stays out of git
-data/
+/data/
 *.pcap
 *.pcapng
 *.cap
