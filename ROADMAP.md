@@ -7,6 +7,7 @@
   own rules, muting, notifications, world map, encryption check, comparison, export and PDF report
 
 - **Version 0.3:** slow scans, DNS over TCP, the assistant for earlier sessions, Wireshark in any folder
+- **Version 0.4:** clearer interface with quick search and severity filters, Docker
 
 ## Next
 

@@ -97,6 +97,11 @@ def main() -> None:
 def take_all(browser: Browser, link: str) -> None:
     page = open_page(browser, link, "light", 1440, 1000)
     shoot(page, "overview-light")
+    page.keyboard.press("Control+k")
+    page.get_by_role("combobox", name="Search").fill("al")
+    page.wait_for_timeout(300)
+    shoot(page, "search")
+    page.keyboard.press("Escape")
     shoot(page, "map", "map")
     shoot(page, "device", f"device//{NAS}")
     shoot(page, "encryption", "encryption")

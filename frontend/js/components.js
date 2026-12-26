@@ -2,7 +2,7 @@
 
 import { request } from "./api.js";
 import { updateBars } from "./charts.js";
-import { h, reconcile, s, setText } from "./dom.js";
+import { h, icon, reconcile, s, setText } from "./dom.js";
 import * as format from "./format.js";
 
 const LEVELS = {
@@ -15,19 +15,52 @@ const LEVELS = {
 export const rank = (severity) => LEVELS[severity].rank;
 export const deviceName = (d) => d.label || d.hostname || d.vendor || "Unnamed device";
 
+const LOOKS = {
+  phone: /phone|pixel|galaxy/, tv: /tv\b|chromecast|roku/, printer: /print/, server: /nas\b|server|backup/, speaker: /speaker|sonos|echo/,
+  thermostat: /thermo/, camera: /cam(era)?\b/, chip: /\bpi\b|esp|arduino/, laptop: /laptop|macbook|desktop|\bpc\b/,
+};
+
+/** A picture for a device, guessed from its role or its own name. Only decoration. */
+export function deviceIcon(d) {
+  if (d.role === "gateway") return "router";
+  if (d.role === "this device") return "laptop";
+  const name = `${d.label} ${d.hostname}`.toLowerCase().replaceAll(/[-_]/g, " ");
+  return Object.keys(LOOKS).find((look) => LOOKS[look].test(name)) ?? "devices";
+}
+
+/** Names of local addresses. The main address of a device counts more than one it merely claimed. */
+export function namesByAddress(devices = []) {
+  const names = new Map();
+  for (const d of devices) for (const ip of d.ips) if (!names.has(ip)) names.set(ip, deviceName(d));
+  for (const d of [...devices].reverse()) if (d.ips.length) names.set(d.ips[0], deviceName(d));
+  return names;
+}
+
+/** Whether an alert is about this device. Alerts name devices by address, so any of them counts. */
+export function mentions(alert, d) {
+  const words = new Set(`${alert.title} ${alert.summary} ${alert.evidence.map((e) => e.observed).join(" ")}`.split(/[\s,()]+/).map((w) => w.replace(/\.$/, "")));
+  return [d.mac, ...d.ips, d.hostname, d.label].filter(Boolean).some((name) => words.has(name));
+}
+
 /** Shape, colour and word together, so nothing depends on colour alone. */
 export function severityBadge(severity) {
   const level = LEVELS[severity];
   const sign = severity === "info" ? "M12 10.5v7M12 6.5v.2" : "M12 7.5v6.5M12 17.5v.2";
-  return h("span", { class: "severity" },
+  return h("span", { class: `severity is-${severity}` },
     s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
       s("path", { d: level.path, fill: `var(--${severity})` }),
       s("path", { d: sign, stroke: level.ink, "stroke-width": 2.6, "stroke-linecap": "round" })),
     level.label);
 }
 
+/** The way back to the page that this one belongs to. */
+export const crumbs = (label, href) =>
+  h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href }, label), h("span", { "aria-hidden": "true" }, "/"));
+
+/** `text` can be a string or a list of nodes. A breadcrumb among `actions` moves above the title. */
 export const head = (title, text, ...actions) =>
-  h("div", { class: "head" }, h("div", {}, h("h1", { tabindex: -1 }, title), text && h("p", {}, text)), actions.length ? h("div", { class: "row" }, actions) : null);
+  h("div", { class: "head" }, actions.filter((a) => a?.className === "crumbs"), h("div", {}, h("h1", { tabindex: -1 }, title), text && h("p", {}, text)),
+    actions.some((a) => a && a.className !== "crumbs") && h("div", { class: "row" }, actions.filter((a) => a?.className !== "crumbs")));
 
 export const panel = (title, content, ...extra) =>
   h("section", { class: "panel" }, h("header", {}, h("h2", {}, title), extra), content);
@@ -113,7 +146,7 @@ export function simpleTable(columns, numbers = []) {
  * A page about one session: the one in the address, or the current one. `create`
  * builds the content once, `load` fetches data for it, now and while a session runs.
  */
-export function dataPage(app, id, { title, text = "", needsPackets = true, load, create }) {
+export function dataPage(app, id, { title, text = "", parent = null, needsPackets = true, load, create }) {
   const heading = h("h1", { tabindex: -1 }, title);
   const line = h("p", {}, text);
   const tools = h("div", { class: "row" });
@@ -152,7 +185,7 @@ export function dataPage(app, id, { title, text = "", needsPackets = true, load,
     }
   }
   return {
-    element: h("div", { class: "stack" }, h("div", { class: "head" }, h("div", {}, heading, line), tools), none, waiting, holder),
+    element: h("div", { class: "stack" }, h("div", { class: "head" }, parent && crumbs(...parent), h("div", {}, heading, line), tools), none, waiting, holder),
     update(state) {
       const reason = fixed || (state.packets || (!needsPackets && state.devices?.length)) ? null : whyEmpty(state);
       holder.hidden = Boolean(reason);
@@ -182,6 +215,8 @@ export const alertActions = (app, sessionId, after = () => {}) => ({
   review: async (a) => { if (await app.judge(sessionId, a.number, { reviewed: !a.reviewed })) after(); },
   falseAlarm: async (a) => { if (await app.judge(sessionId, a.number, { false_alarm: !a.verdict })) after(); },
   mute: async (a) => { if (await app.mute(sessionId, a)) after(); },
+  devices: (a) => (sessionId === app.state?.session_id ? app.state.devices : []).filter((d) => mentions(a, d))
+    .map((d) => ({ name: deviceName(d), symbol: deviceIcon(d), href: `#/device/${sessionId}/${d.mac}` })),
 });
 
 const LEVEL_WORDS = { good: "Good", fair: "Fair", attention: "Needs attention", risk: "At risk" };
@@ -190,8 +225,11 @@ const LEVEL_WORDS = { good: "Good", fair: "Fair", attention: "Needs attention", 
 export function healthPanel() {
   const number = h("strong");
   const word = h("span");
-  const fill = h("div", { class: "fill" });
-  const score = h("div", { class: "score" }, h("div", {}, number, h("span", { class: "muted" }, " of 100")), word, h("div", { class: "track" }, fill));
+  const ring = { cx: 60, cy: 60, r: 53, pathLength: 100 };
+  const fill = s("circle", { ...ring, class: "level" });
+  const score = h("div", { class: "score" },
+    h("div", { class: "ring" }, s("svg", { viewBox: "0 0 120 120", "aria-hidden": "true" }, s("circle", { ...ring, class: "track" }), fill),
+      h("div", {}, number, h("span", { class: "muted small" }, "of 100"))), word);
   const reasons = h("ul", { class: "reasons" });
   const element = h("section", { class: "panel health" }, score, h("div", {}, h("h2", {}, "Network health"), reasons));
   return {
@@ -204,7 +242,7 @@ export function healthPanel() {
       element.dataset.level = health.level;
       setText(number, health.score);
       setText(word, LEVEL_WORDS[health.level]);
-      fill.style.width = `${health.score}%`;
+      fill.setAttribute("stroke-dasharray", `${health.score} 100`);
       reasons.replaceChildren(
         ...health.lost.map((x) => h("li", {}, h("b", {}, `−${x.points}`), h("div", {}, h("a", { href: `#/${x.page}` }, x.title), h("small", {}, x.detail)))),
         ...health.fine.map((x) => h("li", { class: "fine" }, h("b", { "aria-hidden": "true" }, "✓"), h("div", {}, x))));
@@ -238,6 +276,10 @@ export function updateAlerts(container, alerts, actions) {
     falseAlarm.onclick = () => actions.falseAlarm(a);
     mute.onclick = () => actions.mute(a);
     element.querySelector(".body > .row span").hidden = !a.muted;
+    const about = actions.devices?.(a) ?? [];
+    const related = element.querySelector(".related");
+    related.hidden = !about.length;
+    reconcile(related.lastElementChild, about, (d) => d.href, (d) => h("a", { class: "button small", href: d.href }, icon(d.symbol), h("span")), (link, d) => setText(link.lastElementChild, d.name));
   });
 }
 
@@ -253,13 +295,14 @@ function createAlert(alert) {
       h("div", {}, h("h3", {}, "Why it matters"), h("p", {}, alert.why),
         h("h3", {}, "Harmless explanations"), list("ul", alert.benign)),
       h("div", {}, h("h3", {}, "What to do"), list("ol", alert.next_steps)),
+      h("div", { class: "related wide" }, h("h3", {}, "Devices involved"), h("div")),
       h("div", { class: "row wide" }, h("button", { class: "button review", type: "button" }),
         h("button", { class: "button", type: "button", title: "The same activity is not reported again" }, "False alarm"),
         h("button", { class: "button", type: "button" }, "Mute…"),
         h("span", { class: "muted small" }, "Not reported any more. ", h("a", { href: "#/rules" }, "See what is muted")))));
 }
 
-const DEVICE_COLUMNS = ["Device", "IP address", "MAC address", "Traffic", "Last seen"];
+const DEVICE_COLUMNS = ["Device", "IP address", "MAC address", "Traffic", "Last seen", "Known"];
 
 export function deviceTable() {
   const body = h("tbody");
@@ -268,64 +311,59 @@ export function deviceTable() {
   return { element, body };
 }
 
+const traffic = (d) => d.bytes_sent + d.bytes_received;
+
 /** `link(device)` is the address of its page. */
 export function updateDevices(body, devices, { lastSeen, onRename, onTrust, link }) {
   const order = { gateway: 0, "this device": 1 };
-  const sorted = [...devices].sort((a, b) => (order[a.role] ?? 2) - (order[b.role] ?? 2) || b.bytes_sent + b.bytes_received - a.bytes_sent - a.bytes_received);
+  const sorted = [...devices].sort((a, b) => (order[a.role] ?? 2) - (order[b.role] ?? 2) || traffic(b) - traffic(a));
+  const most = Math.max(...devices.map(traffic), 1);
   reconcile(body, sorted, (d) => d.mac,
-    () => h("tr", {},
-      h("td", { "data-label": DEVICE_COLUMNS[0] }, h("div", { class: "device" }, h("strong", {}, h("a")), h("small"))),
+    (d) => h("tr", {},
+      h("td", { "data-label": DEVICE_COLUMNS[0] }, h("div", { class: "device" }, h("span", { class: "symbol" }, icon(deviceIcon(d))),
+        h("div", {}, h("strong", {}, h("a")), h("small")), h("button", { class: "quiet", type: "button", title: "Rename" }, icon("pencil")))),
       h("td", { "data-label": DEVICE_COLUMNS[1] }),
       h("td", { "data-label": DEVICE_COLUMNS[2] }, h("div", {}, h("code"), h("small"))),
-      h("td", { "data-label": DEVICE_COLUMNS[3], class: "number" }),
-      h("td", { "data-label": DEVICE_COLUMNS[4] })),
+      h("td", { "data-label": DEVICE_COLUMNS[3], class: "number" }, h("div", {}, h("span"), h("div", { class: "track" }, h("i")))),
+      h("td", { "data-label": DEVICE_COLUMNS[4], class: "nowrap" }),
+      h("td", { "data-label": DEVICE_COLUMNS[5] }, onTrust ? h("button", { type: "button" }) : h("span"))),
     (row, d) => {
-      const [name, ip, mac, traffic, seen] = row.children;
+      const [name, ip, mac, moved, seen, known] = row.children;
       setText(name.querySelector("a"), deviceName(d));
       name.querySelector("a").href = link(d);
       const role = d.role && d.role[0].toUpperCase() + d.role.slice(1);
       setText(name.querySelector("small"), [role, d.label && d.hostname].filter(Boolean).join(" · "));
-      let button = name.querySelector("button");
-      if (onRename && !button) {
-        button = h("button", { class: "link", type: "button" }, "Rename");
-        name.querySelector("strong").after(button);
-      }
-      if (button) {
-        button.hidden = !onRename;
-        button.onclick = () => onRename(d);
-        button.setAttribute("aria-label", `Rename ${deviceName(d)}`);
-      }
-      let trust = name.querySelector(".trust");
-      if (!trust) {
-        trust = h(onTrust ? "button" : "span", onTrust ? { type: "button" } : {});
-        name.querySelector("small").before(trust);
-      }
+      const rename = name.querySelector("button");
+      rename.hidden = !onRename;
+      rename.onclick = () => onRename(d);
+      rename.setAttribute("aria-label", `Rename ${deviceName(d)}`);
+      setText(ip, d.ips.join(", ") || "none yet");
+      setText(mac.querySelector("code"), d.mac);
+      setText(mac.querySelector("small"), d.vendor || "Unknown manufacturer");
+      setText(moved.querySelector("span"), format.bytes(traffic(d)));
+      moved.querySelector("i").style.width = `${(traffic(d) / most) * 100}%`;
+      moved.title = `Sent ${format.bytes(d.bytes_sent)}, received ${format.bytes(d.bytes_received)}`;
+      setText(seen, lastSeen(d.last_seen));
+      const trust = known.firstElementChild;
       trust.className = `trust tag${d.trusted ? " good" : ""}`;
-      trust.hidden = !onTrust && !d.trusted;
-      setText(trust, d.trusted ? "Trusted" : "Trust");
+      setText(trust, d.trusted ? "Trusted" : onTrust ? "Trust" : "Not marked");
       if (onTrust) {
         trust.setAttribute("aria-pressed", d.trusted);
         trust.setAttribute("aria-label", `Trust ${deviceName(d)}`);
         trust.onclick = () => onTrust(d);
       }
-      setText(ip, d.ips.join(", ") || "none yet");
-      setText(mac.querySelector("code"), d.mac);
-      setText(mac.querySelector("small"), d.vendor || "Unknown manufacturer");
-      setText(traffic, format.bytes(d.bytes_sent + d.bytes_received));
-      traffic.title = `Sent ${format.bytes(d.bytes_sent)}, received ${format.bytes(d.bytes_received)}`;
-      setText(seen, lastSeen(d.last_seen));
     });
 }
 
 const PAGE = 50;
 
 /** A searchable, sortable table read page by page from the database. */
-export function recordTable({ path, columns, sorts, searchLabel, nothing, privacy, onError }) {
+export function recordTable({ path, columns, sorts, searchLabel, nothing, privacy, onError, first = "" }) {
   let offset = 0;
   let latest = 0;
   let loaded = false;
   const id = `search${path.replaceAll("/", "-")}`;
-  const search = h("input", { type: "search", id, placeholder: searchLabel, "aria-label": searchLabel, maxlength: 100 });
+  const search = h("input", { type: "search", id, placeholder: searchLabel, "aria-label": searchLabel, maxlength: 100, value: first });
   const sort = h("select", { id: `${id}-sort`, "aria-label": "Sort by" }, Object.entries(sorts).map(([value, label]) => h("option", { value }, label)));
   const body = h("tbody");
   const status = h("span", { role: "status" });
@@ -408,15 +446,21 @@ export function connectionFilter(c) {
 
 export const packetsLink = (sessionId, filter = "") => `#/packets/${sessionId}/${encodeURIComponent(filter)}`;
 
+/** An address with the name of its device, if that is known. */
+const who = (nameOf, session, ip) => {
+  const name = nameOf?.(session, ip);
+  return name ? h("div", {}, name, h("small", {}, ip)) : ip;
+};
+
 /** With `packets`, every row leads to its saved packets. */
-export const connectionTable = (sessionId, { packets = false, ...options }) => recordTable({
+export const connectionTable = (sessionId, { packets = false, nameOf, ...options }) => recordTable({
   path: `/sessions/${sessionId}/connections`,
   searchLabel: "Search address, name, service or port",
   nothing: { title: "No connections were recorded", text: "Only traffic with IP addresses is listed here." },
   sorts: { bytes: "Most data", packets: "Most packets", recent: "Most recent" },
   columns: [
-    { label: "From", value: (c) => c.client_ip },
-    { label: "To", value: (c) => (c.server_name ? h("div", {}, c.server_ip, h("small", {}, c.server_name)) : c.server_ip) },
+    { label: "From", value: (c) => who(nameOf, sessionId, c.client_ip) },
+    { label: "To", value: (c) => (c.server_name ? h("div", {}, c.server_name, h("small", {}, c.server_ip)) : who(nameOf, sessionId, c.server_ip)) },
     { label: "Service", value: (c) => c.service },
     { label: "Port", value: (c) => (c.server_port ? `${c.server_port}/${c.transport}` : c.transport) },
     { label: "Sent", number: true, value: (c) => format.bytes(c.bytes_sent) },
@@ -427,7 +471,7 @@ export const connectionTable = (sessionId, { packets = false, ...options }) => r
   ...options,
 });
 
-export const dnsTable = (sessionId, options) => recordTable({
+export const dnsTable = (sessionId, { nameOf, ...options }) => recordTable({
   path: `/sessions/${sessionId}/dns`,
   searchLabel: "Search name or client",
   nothing: { title: "No DNS lookups were recorded", text: "Devices ask rarely while they remember a name, and browsers can use encrypted DNS, which NetScope cannot read." },
@@ -435,7 +479,7 @@ export const dnsTable = (sessionId, options) => recordTable({
   columns: [
     { label: "Name", value: (r) => r.name || "(root)" },
     { label: "Type", value: (r) => r.type },
-    { label: "Asked by", value: (r) => r.client_ip },
+    { label: "Asked by", value: (r) => who(nameOf, sessionId, r.client_ip) },
     { label: "Lookups", number: true, value: (r) => format.count(r.queries) },
     { label: "Not found", number: true, value: (r) => (r.failures ? format.count(r.failures) : "–") },
     { label: "Last asked", value: (r) => format.clock(r.last_seen), title: (r) => format.date(r.last_seen) },

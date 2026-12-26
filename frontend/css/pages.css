@@ -37,12 +37,16 @@
 .filter input[aria-invalid] { border-color: var(--critical); }
 .problem { margin-top: 8px; color: var(--critical-text); overflow-wrap: anywhere; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.chips button { min-height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--sunken); color: var(--ink); font-size: 14px; }
+.stack > .chips { margin: 0; }
+.chips button b { margin-left: 3px; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.chips button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); color: var(--accent-text); font-weight: 600; }
+.chips button[aria-pressed="true"] b { color: inherit; }
+.chips button { min-height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); color: var(--ink); font-size: 14px; }
 .chips button:hover { border-color: var(--axis); }
 .inspector { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); align-items: start; }
 .list { max-height: 620px; overflow: auto; }
 .packets { font-variant-numeric: tabular-nums; }
-.packets thead th { position: sticky; top: 0; background: var(--surface); padding-bottom: 8px; }
+.packets thead th { position: sticky; top: 0; z-index: 1; }
 .packets tbody tr { cursor: pointer; }
 .packets td { padding-top: 5px; padding-bottom: 5px; }
 .packets td:nth-child(-n+6) { white-space: nowrap; }
@@ -65,8 +69,7 @@
 .talk { max-height: 60vh; overflow: auto; margin: 12px 0; display: grid; gap: 6px; }
 .talk pre { margin: 0; padding: 8px 12px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken); border-left: 3px solid var(--series-1); }
 .talk .side1 { border-color: var(--series-2); }
-.layers-table .track { height: 4px; margin-top: 4px; border-radius: 2px; background: var(--grid); }
-.layers-table i { display: block; height: 100%; min-width: 2px; border-radius: 2px; background: var(--series-1); }
+.layers-table .track { width: auto; margin-left: 0; }
 @media (min-width: 1500px) {
   .inspector { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
 }
@@ -88,8 +91,8 @@
 .countries-list { max-height: 480px; overflow: auto; }
 @media (min-width: 1900px) { .countries-list { max-height: 760px; } }
 .countries .on { background: var(--accent-wash); }
-.countries td:first-child, .countries th:first-child { padding-left: 8px; }
-.countries td:last-child, .countries th:last-child { padding-right: 8px; }
+.countries td, .countries th { padding-inline: 8px; overflow-wrap: normal; }
+.countries td.number, .countries th.number { padding-left: 4px; }
 
 /* Settings ------------------------------------------------------------------- */
 .settings { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); align-items: start; }

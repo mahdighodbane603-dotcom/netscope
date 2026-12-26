@@ -21,6 +21,7 @@ could be a harmless cause, and what to do next**.
 - **Live capture or file.** Listen on a network card, or open a `.pcap` or `.pcapng` file.
 - **Network health** from 0 to 100, with every reason and the points it costs.
 - **Bandwidth, connections, devices and DNS**, updated every second.
+- **Quick search** (`Ctrl K`) for pages, devices, alerts and actions.
 - **World map** of destinations, looked up in a file on your computer. Nobody is asked.
 - **Encryption check:** TLS versions, services anyone can read, and who sees your DNS lookups.
 
@@ -53,6 +54,10 @@ could be a harmless cause, and what to do next**.
 | --- | --- |
 | ![World map](docs/screenshots/map.png) | ![Encryption](docs/screenshots/encryption.png) |
 
+| Find anything with the keyboard | On a phone |
+| --- | --- |
+| ![Quick search](docs/screenshots/search.png) | <img src="docs/screenshots/mobile.png" alt="Phone layout" width="240"> |
+
 | Inside a packet | Ask, and see the data behind the answer |
 | --- | --- |
 | ![Packet layers](docs/screenshots/packets.png) | ![Assistant](docs/screenshots/assistant.png) |
@@ -79,6 +84,27 @@ This one command starts the backend, the database and the dashboard, and opens y
 itself. Everything else works without it.
 
 Only capture and scan networks that you own or have permission to test.
+
+### With Docker
+
+For a look at the demo or at capture files, without installing uv, Python or Wireshark:
+
+```
+docker compose up --build
+```
+
+Open the link that it prints. Only this computer can connect. Sessions stay in a Docker volume;
+`docker compose down --volumes` deletes them.
+
+**A container cannot see your home network.** With Docker Desktop on Windows and macOS there is no way around
+that, so use `start.cmd` or `./start.sh` for live capture and for finding devices. On Linux a container can
+use the network of the computer:
+
+```
+docker run --rm --init --network host --user 0 --cap-drop ALL --cap-add NET_RAW -v netscope-live:/data netscope --port 8737
+```
+
+The assistant does not work in the container.
 
 ### Turn on the assistant (optional)
 
@@ -325,6 +351,7 @@ uv run ruff check .
 uv run python scripts/api_docs.py      # after changing the API
 uv run python scripts/screenshots.py   # demo mode only
 uv run python scripts/smoke_test.py ./start.sh   # starts it like a user does
+docker compose up --build              # the container
 ```
 
 The tests use invented traffic, a mock model and no internet connection.

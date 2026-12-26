@@ -2,7 +2,7 @@
 
 import { LiveUpdates, readToken, request } from "./api.js";
 import { sparkline } from "./charts.js";
-import { MODES, deviceName, rank } from "./components.js";
+import { MODES, deviceName, namesByAddress, rank } from "./components.js";
 import { h, icon, s, setText } from "./dom.js";
 import * as format from "./format.js";
 import { assistant } from "./pages/assistant.js";
@@ -17,6 +17,7 @@ import { packets } from "./pages/packets.js";
 import { rules } from "./pages/rules.js";
 import { settings } from "./pages/settings.js";
 import { locked, start } from "./pages/start.js";
+import { openPalette } from "./palette.js";
 
 /** name: [label, view(app, id, extra)], for addresses like #/packets/7/dns. */
 const PAGES = {
@@ -64,6 +65,8 @@ class App {
   focusAlert = null;
   notifyLevel = localStorage.getItem("netscope-notify") ?? "off";
   #told = { session: 0, number: 0 };
+  #named = null;
+  #names = new Map();
   #view = null;
   #shown = "";
   #lost = h("p", { class: "notice", hidden: true, role: "status" }, "Connection to NetScope lost. Trying again. If this stays, check that it is still running in the terminal.");
@@ -101,14 +104,24 @@ class App {
   }
 
   get tableOptions() {
-    return { privacy: () => this.privacy, onError: this.fail };
+    return { privacy: () => this.privacy, onError: this.fail, nameOf: this.nameOf };
   }
+
+  /** The name of a local address in the current session, or nothing. */
+  nameOf = (session, ip) => {
+    if (session !== this.state?.session_id) return "";
+    if (this.#named !== this.state.devices) {
+      this.#named = this.state.devices;
+      this.#names = namesByAddress(this.state.devices);
+    }
+    return this.#names.get(ip) ?? "";
+  };
 
   lock() {
     this.#view = locked();
     main.replaceChildren(this.#view.element);
     $("tools").replaceChildren();
-    $("nav").hidden = this.maskButton.hidden = this.menuButton.hidden = true;
+    $("nav").hidden = this.maskButton.hidden = this.menuButton.hidden = this.findButton.hidden = true;
   }
 
   // -- drawing ------------------------------------------------------------------
@@ -163,11 +176,26 @@ class App {
       $("nav").append(h("h2", {}, group), ...names.map((name) =>
         h("a", { href: `#/${name}`, "data-page": name, title: PAGES[name][0] }, icon(name), h("span", {}, PAGES[name][0]), name === "alerts" && h("b", { hidden: true }))));
     }
+    this.findButton = h("button", { class: "find", type: "button", "aria-keyshortcuts": "Control+K", title: "Search (Ctrl K)", onclick: () => this.search() }, icon("search"), h("span", {}, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K"));
+    $("source").after(this.findButton);
+    window.addEventListener("keydown", (event) => {
+      const typing = event.target.closest?.("input, textarea, select");
+      if ((event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)) || (event.key === "/" && !typing)) {
+        event.preventDefault();
+        this.search();
+      }
+    });
     this.pulsePath = s("path");
     this.pulseRate = h("strong");
     $("pulse").append(s("svg", { viewBox: "0 0 132 30", preserveAspectRatio: "none", "aria-hidden": "true" }, this.pulsePath), this.pulseRate);
     $("pulse").hidden = true;
     $("rail").addEventListener("keydown", (event) => { if (event.key === "Escape") this.#openMenu(false); });
+  }
+
+  /** Opens the quick search, unless a question is already on the screen. */
+  search() {
+    if (!this.state || dialog.open) return;
+    openPalette(this, Object.values(MENU).flat().map((name) => [name, PAGES[name][0]]));
   }
 
   #openMenu(open) {
@@ -229,8 +257,9 @@ class App {
 
   switchPrivacy() {
     this.privacy = !this.privacy;
-    // The address of a device page contains the device's address.
-    if (location.hash.startsWith("#/device/")) history.replaceState(null, "", "#/devices");
+    // These addresses contain the address of a device, or what was searched for.
+    const [, page] = location.hash.match(/^#\/(device|connections|dns)\//) ?? [];
+    if (page) history.replaceState(null, "", `#/${page === "device" ? "devices" : page}`);
     localStorage.setItem("netscope-privacy", this.privacy ? "on" : "off");
     this.maskButton.setAttribute("aria-pressed", this.privacy);
     main.replaceChildren(); // nothing unmasked stays visible while waiting

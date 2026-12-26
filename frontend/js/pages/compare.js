@@ -1,7 +1,7 @@
 // Two stored sessions side by side: what is new, what is gone.
 
 import { request } from "../api.js";
-import { MODES, deviceName, empty, head, loading, panel, simpleTable } from "../components.js";
+import { MODES, crumbs, deviceName, empty, head, loading, panel, simpleTable } from "../components.js";
 import { h } from "../dom.js";
 import * as format from "../format.js";
 
@@ -22,7 +22,7 @@ export function compare(app, before, after) {
   const choices = [h("select", { id: "before" }), h("select", { id: "after" })];
   const result = h("div", { class: "stack" }, loading());
   const element = h("div", { class: "stack" },
-    head("Compare sessions", "What is new on your network since last time? Pick an earlier and a later session.", h("a", { class: "button", href: "#/history" }, "Back to history")),
+    head("Compare sessions", "What is new on your network since last time? Pick an earlier and a later session.", crumbs("History", "#/history")),
     h("section", { class: "panel" }, h("div", { class: "row pick" },
       h("label", { for: "before" }, "Earlier"), choices[0], h("label", { for: "after" }, "Later"), choices[1])),
     result);

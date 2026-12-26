@@ -1,0 +1,10 @@
+# Nothing gets into the image unless it is listed here. That keeps out captures,
+# databases, .env and anything else that is private.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!backend/netscope
+!frontend
+**/__pycache__

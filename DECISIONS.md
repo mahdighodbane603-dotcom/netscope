@@ -43,6 +43,27 @@ address too. So there is a random token per start, a check of the host name (aga
 origin check on the WebSocket. The token travels in the part of the link after `#`, which browsers do not
 send. There are no user accounts, because one person on one computer uses it.
 
+## Docker is for the demo and for files
+
+A container has a network of its own. A sniffer in there would show the traffic of an empty network and look
+broken, so NetScope says that it cannot see the real one and offers the demo and capture files instead.
+
+Inside a container the program has to accept connections from outside of it, or Docker could not forward the
+port. That is the one exception to `127.0.0.1`. It has its own option, `--in-container`, which is refused
+anywhere else, and `compose.yaml` publishes the port on `127.0.0.1` only. Tests check both.
+
+The container runs without administrator rights, without any Linux capability and with a read-only file system.
+`.dockerignore` lists what may get in, not what must stay out, so a forgotten capture or `.env` cannot end up in
+an image. No finished image is published: it would contain Scapy and TShark, whose GPL-2.0 licence then asks for more
+than this recipe does.
+
+## The interface
+
+The overview answers three questions without scrolling: is something wrong, why, and what is the traffic doing.
+Colour is kept for severity and for charts, and severity always has a shape and a word as well. Lists of alerts and
+devices are quiet until something needs attention. Quick search exists because there are fourteen pages; what
+is typed there stays in the browser and is removed from the address when the privacy mask is turned on.
+
 ## No text from the network ever becomes HTML
 
 Host names and DNS names are chosen by whoever is on the network. The frontend has one function that

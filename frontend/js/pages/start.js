@@ -116,9 +116,10 @@ export function start(app) {
       return;
     }
     if (!found.length) {
+      const system = await app.system().catch(() => null);
       list.replaceChildren(list.firstElementChild, empty({
         title: "No network adapter was found",
-        text: "Connect to a network and look again. On Windows, capturing traffic also needs Npcap from npcap.com. The demo and capture files work without it.",
+        text: system?.capture_problem || "Connect to a network and look again. On Windows, capturing traffic also needs Npcap from npcap.com. The demo and capture files work without it.",
         actions: [["Look again", () => poll(true)]],
       }));
       return;

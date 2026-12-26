@@ -7,7 +7,7 @@ import * as format from "../format.js";
 
 const VERSIONS = { 768: "SSL 3.0", 769: "TLS 1.0", 770: "TLS 1.1", 771: "TLS 1.2", 772: "TLS 1.3" };
 
-const tlsTable = (session, options) => recordTable({
+const tlsTable = (session, { nameOf, ...options }) => recordTable({
   path: `/sessions/${session}/tls`,
   searchLabel: "Search name or address",
   nothing: { title: "No TLS greeting was seen", text: "NetScope reads the start of encrypted connections. Connections that were already open, and QUIC, do not show one." },
@@ -16,7 +16,7 @@ const tlsTable = (session, options) => recordTable({
     { label: "Server name", value: (r) => r.name || "hidden" },
     { label: "Address", value: (r) => r.server_ip },
     { label: "Port", value: (r) => r.server_port },
-    { label: "Asked by", value: (r) => r.client_ip },
+    { label: "Asked by", value: (r) => nameOf(session, r.client_ip) || r.client_ip, title: (r) => r.client_ip },
     { label: "Version", value: (r) => (r.version && r.version < 771 ? h("span", { class: "tag warn" }, VERSIONS[r.version]) : VERSIONS[r.version] ?? "not seen") },
     { label: "Connections", number: true, value: (r) => format.count(r.connections) },
     { label: "Last seen", value: (r) => format.clock(r.last_seen), title: (r) => format.date(r.last_seen) },
@@ -52,7 +52,7 @@ export function encryption(app, id) {
           setText(plain, facts.dns.queries
             ? `${format.plural(facts.dns.clients, "device")} sent ${format.count(facts.dns.queries)} ${facts.dns.queries === 1 ? "lookup" : "lookups"} in readable form. Your network and your provider can see these names.`
             : "No readable lookups were seen.");
-          encrypted.update(facts.dns.encrypted.map((r) => [r.client_ip, r.service, r.provider || r.server_name || r.server_ip, format.bytes(r.bytes)]),
+          encrypted.update(facts.dns.encrypted.map((r) => [app.nameOf(session, r.client_ip) || r.client_ip, r.service, r.provider || r.server_name || r.server_ip, format.bytes(r.bytes)]),
             { title: "No encrypted DNS was recognised", text: "NetScope knows DNS over TLS and QUIC by their port, and DNS over HTTPS by the addresses and names of well-known providers." });
         },
         refresh: () => names.load(),

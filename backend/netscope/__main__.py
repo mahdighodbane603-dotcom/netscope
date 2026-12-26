@@ -14,9 +14,10 @@ import webbrowser
 from itertools import chain, islice
 from pathlib import Path
 
-from netscope import __version__
+from netscope import __version__, container
 
 HOST = "127.0.0.1"  # fixed on purpose: the dashboard is never offered to the network
+CONTAINER_HOST = "0.0.0.0"  # inside a container, Docker decides who can reach the port
 
 
 def main() -> int:
@@ -29,7 +30,14 @@ def main() -> int:
     parser.add_argument(
         "--export-demo", type=Path, metavar="FILE", help="write ten demo minutes as PCAP and exit"
     )
+    parser.add_argument(
+        "--in-container", action="store_true",
+        help="only for the Docker image: accept the connections that Docker forwards",
+    )  # fmt: skip
     args = parser.parse_args()
+    if args.in_container and not container.is_container():
+        parser.error("--in-container works only inside a container.")
+    container.own_network = args.in_container
 
     if args.export_demo:
         return _export_demo(args.export_demo)
@@ -75,7 +83,7 @@ def _serve(args: argparse.Namespace) -> int:
         threading.Timer(1, webbrowser.open, [link]).start()
     uvicorn.run(
         app,
-        host=HOST,
+        host=CONTAINER_HOST if args.in_container else HOST,
         port=args.port,
         log_level="warning",
         ws_max_size=4096,

@@ -9,7 +9,8 @@ export function settings(app) {
   return {
     element: h("div", { class: "stack" },
       head("Settings", "Stored on this computer. Changes apply at once."),
-      h("div", { class: "settings" }, storedData(app), wiresharkStatus(app), knownDevices(app), appearance(app))),
+      h("div", { class: "settings" }, h("div", { class: "stack" }, storedData(app), knownDevices(app)),
+        h("div", { class: "stack" }, wiresharkStatus(app), appearance(app), about(app)))),
     update() {},
   };
 }
@@ -65,4 +66,11 @@ function appearance(app) {
     [["system", "Same as the system"], ["light", "Light"], ["dark", "Dark"]].map(([value, label]) =>
       h("option", { value, selected: value === (localStorage.getItem("netscope-theme") ?? "system") }, label)));
   return panel("Appearance", h("div", { class: "stack tight" }, h("label", { class: "field", for: "theme" }, "Colours"), h("div", {}, choice)));
+}
+
+function about(app) {
+  const version = h("strong", {}, "NetScope");
+  app.system().then((system) => { version.textContent = `NetScope ${system.version}`; }, app.fail);
+  return panel("About", h("div", { class: "stack tight" }, h("p", {}, version, " runs on this computer only, without an account or tracking."),
+    h("p", {}, h("kbd", {}, "Ctrl"), " ", h("kbd", {}, "K"), " or ", h("kbd", {}, "/"), " searches pages, devices, alerts and actions.")));
 }

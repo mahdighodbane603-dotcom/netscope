@@ -2,7 +2,7 @@
 
 import { request } from "../api.js";
 import { ActivityMap, BandwidthChart } from "../charts.js";
-import { alertActions, dataPage, deviceName, panel, setEmpty, simpleTable, updateAlerts } from "../components.js";
+import { alertActions, dataPage, deviceName, mentions, panel, setEmpty, simpleTable, updateAlerts } from "../components.js";
 import { h, setText } from "../dom.js";
 import * as format from "../format.js";
 
@@ -37,6 +37,7 @@ function habits(profile) {
 export function device(app, id, mac) {
   return dataPage(app, id, {
     title: "Device",
+    parent: id && Number(id) !== app.state.session_id ? ["Earlier session", `#/history/${id}`] : ["Devices", "#/devices"],
     needsPackets: false,
     load: async (session) => {
       const query = { privacy: app.privacy };
@@ -61,7 +62,7 @@ export function device(app, id, mac) {
       const services = simpleTable(["Service", "Traffic", "First used", "Last used"], [1]);
       const contacts = simpleTable(["With", "Service", "Sent", "Received"], [2, 3]);
       const lookups = simpleTable(["Name", "Lookups", "Not found"], [1, 2]);
-      page.tools.replaceChildren(h("a", { class: "button", href: "#/devices" }, "All devices"), rename, trust);
+      page.tools.replaceChildren(rename, trust);
 
       return {
         element: h("div", { class: "stack" },
@@ -101,12 +102,7 @@ export function device(app, id, mac) {
           setText(weekNote, profile.history === "invented" ? "Invented for the demo" : "Local time");
           setEmpty(noWeek, profile.hours.length ? null : { title: "No history yet", text: "Live captures add to this picture, hour by hour." });
 
-          // Alerts name devices by address, so any of its addresses counts.
-          const own = [d.mac, ...d.ips, d.hostname, d.label].filter(Boolean);
-          const about = profile.alerts.filter((a) => {
-            const words = new Set(`${a.title} ${a.summary} ${a.evidence.map((e) => e.observed).join(" ")}`.split(/[\s,()]+/).map((w) => w.replace(/\.$/, "")));
-            return own.some((name) => words.has(name));
-          });
+          const about = profile.alerts.filter((a) => mentions(a, d));
           updateAlerts(alertList, about, alertActions(app, session, page.reload));
           alertList.hidden = !about.length;
           setEmpty(noAlerts, about.length ? null : { title: "No alerts mention this device", text: "Nothing it did in this session matched a rule." });

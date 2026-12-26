@@ -38,7 +38,7 @@ export function assistant(app, id = "") {
   };
   const controls = h("section", { class: "panel ask", hidden: true },
     h("form", { onsubmit: ask }, question, askButton),
-    h("div", { class: "row" }, EXAMPLES.map((text) => h("button", { class: "link", type: "button", onclick: () => { question.value = text; question.focus(); } }, text))),
+    h("div", { class: "chips" }, EXAMPLES.map((text) => h("button", { type: "button", onclick: () => { question.value = text; question.focus(); } }, text))),
     h("div", { class: "row" }, buttons[1], buttons[2], device, buttons[3]),
     where);
 

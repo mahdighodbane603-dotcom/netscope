@@ -1,0 +1,29 @@
+# docker compose up --build     then open the link it prints
+services:
+  netscope:
+    build: .
+    image: netscope
+    command: ["--in-container"]  # add "--demo" to start with invented traffic
+    ports:
+      - "127.0.0.1:8737:8737"  # keep 127.0.0.1: without it, your whole network could connect
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8737/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      start_interval: 1s
+
+volumes:
+  data:

@@ -2,7 +2,7 @@
 
 import { request } from "../api.js";
 import {
-  MODES, alertActions, connectionTable, deviceTable, dnsTable, empty, head, healthPanel, loading, packetsLink, panel, setEmpty, updateAlerts, updateDevices,
+  MODES, alertActions, connectionTable, crumbs, deviceTable, dnsTable, empty, head, healthPanel, loading, namesByAddress, packetsLink, panel, setEmpty, updateAlerts, updateDevices,
 } from "../components.js";
 import { h, icon, reconcile, setText } from "../dom.js";
 import * as format from "../format.js";
@@ -56,7 +56,7 @@ export function history(app) {
 
   return {
     element: h("div", { class: "stack" },
-      head("History", "Earlier sessions, stored on this computer only.", h("a", { class: "button", href: "#/compare" }, "Compare two sessions"), h("a", { class: "button", href: "#/settings" }, "How long data is kept")),
+      head("History", "Earlier sessions, stored on this computer only.", h("a", { class: "button", href: "#/compare" }, icon("compare"), "Compare two sessions"), h("a", { class: "button", href: "#/settings" }, "How long data is kept")),
       h("section", { class: "panel" }, waiting, none, table, more)),
     update() {},
     refresh: load,
@@ -65,7 +65,7 @@ export function history(app) {
 
 export function storedSession(app, id) {
   const element = h("div", { class: "stack" }, h("section", { class: "panel" }, loading()));
-  const back = h("a", { class: "button", href: "#/history" }, "Back to history");
+  const back = crumbs("History", "#/history");
   async function load() {
     const query = { privacy: app.privacy };
     const base = `/sessions/${id}`;
@@ -82,6 +82,8 @@ export function storedSession(app, id) {
     updateAlerts(list, alertList, alertActions(app, id, refresh));
     score.update(health);
     const table = deviceTable();
+    const names = namesByAddress(deviceList);
+    const options = { ...app.tableOptions, nameOf: (_, ip) => names.get(ip) };
     updateDevices(table.body, deviceList, { lastSeen: format.date, link: (d) => `#/device/${id}/${d.mac}` });
     const traffic = session.packets
       ? `${format.date(session.first_packet_at)}, ${format.duration(session.last_packet_at - session.first_packet_at)} of traffic. ${format.bytes(session.bytes)} in ${format.plural(session.packets, "packet")}.`
@@ -96,8 +98,8 @@ export function storedSession(app, id) {
       h("h2", {}, format.plural(session.alerts, "alert")),
       session.alerts ? list : h("section", { class: "panel" }, empty({ title: "Nothing unusual was found", text: session.packets ? "None of the rules matched this traffic." : "A scan checks for new devices only." })),
       panel(format.plural(session.devices, "device"), session.devices ? table.element : empty({ title: "No local devices", text: "The traffic contained no addresses of a private network." })),
-      session.packets > 0 && panel("Connections", connectionTable(id, { ...app.tableOptions, packets: file.kept }).element),
-      session.packets > 0 && panel("DNS", dnsTable(id, app.tableOptions).element),
+      session.packets > 0 && panel("Connections", connectionTable(id, { ...options, packets: file.kept }).element),
+      session.packets > 0 && panel("DNS", dnsTable(id, options).element),
       protocolPanels(app, id).element);
   }
   load().catch((error) => element.replaceChildren(head("Session not available", error.message, back)));

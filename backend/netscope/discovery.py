@@ -20,6 +20,7 @@ from pathlib import Path
 
 import psutil
 
+from netscope import container
 from netscope.netutil import is_device_mac, is_local
 
 _IP = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
@@ -61,6 +62,8 @@ def target_for(own_ip: str, own_mac: str, netmask: str) -> Target:
 
 def current_target(own_ip: str = "") -> Target:
     """The network of the adapter with `own_ip`, or the one behind the default route."""
+    if container.own_network:
+        raise DiscoveryError(container.NO_NETWORK)
     own_ip = own_ip or _default_address()
     mac, netmask = own_addresses().get(own_ip, ("", "255.255.255.0"))
     return target_for(own_ip, mac, netmask)

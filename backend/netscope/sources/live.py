@@ -15,6 +15,7 @@ from threading import RLock
 
 import psutil
 
+from netscope import container
 from netscope.models import ETHERNET, RawFrame
 
 _BATCH_SECONDS = 0.25
@@ -60,6 +61,8 @@ def kind_of(name: str, description: str) -> str:
 def list_interfaces() -> list[Interface]:
     from scapy.all import conf
 
+    if container.own_network:
+        return []
     default = getattr(conf.iface, "name", str(conf.iface))
     counters = psutil.net_io_counters(pernic=True)
     states = psutil.net_if_stats()
@@ -100,6 +103,8 @@ def capture_problem() -> str:
     """Why live capture cannot work here, as far as that is known without trying."""
     from scapy.all import conf
 
+    if container.own_network:
+        return container.NO_NETWORK
     if sys.platform == "win32" and not conf.use_pcap:
         return _explain(OSError("pcap"))
     return ""

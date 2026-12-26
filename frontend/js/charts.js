@@ -8,7 +8,7 @@ const SERIES = [
   { key: "upload", label: "Upload", color: "var(--series-2)" },
   { key: "local", label: "Local", color: "var(--series-3)" },
 ];
-const MARGIN = { top: 24, right: 8, bottom: 24, left: 72 };
+const MARGIN = { top: 24, right: 6, bottom: 24, left: 68 };
 
 /** A round number of bits at or above `max`, split into four steps. */
 function niceScale(max) {
@@ -59,7 +59,7 @@ export class BandwidthChart {
         return h("span", {}, key, x.label);
       }),
       series === SERIES && h("span", {}, h("i", { class: "mark" }), "Alert"));
-    this.element = h("div", {}, this.plot, this.details);
+    this.element = h("div", { class: "graph" }, this.plot, this.details);
     this.plot.addEventListener("pointermove", (event) => {
       this.#hover = event.clientX - this.plot.getBoundingClientRect().left;
       this.#pointer();
@@ -123,7 +123,7 @@ export class BandwidthChart {
     const markers = visible.map((alert) => {
       const x = Math.min(this.#x(alert.first_seen), this.width - MARGIN.right);
       return s("g", { class: "marker", onclick: () => this.onAlert(alert) },
-        s("line", { x1: x, x2: x, y1: 14, y2: this.height - MARGIN.bottom, stroke: `var(--${alert.severity})`, "stroke-width": 1 }),
+        s("line", { x1: x, x2: x, y1: 14, y2: this.height - MARGIN.bottom, stroke: `var(--${alert.severity})`, "stroke-width": 1, "stroke-dasharray": "2 4" }),
         s("rect", { x: x - 5, y: 5, width: 10, height: 10, rx: 1.5, transform: `rotate(45 ${x} 10)`, fill: `var(--${alert.severity})`, stroke: "var(--surface)", "stroke-width": 2 }),
         s("rect", { x: x - 12, y: 0, width: 24, height: 24, fill: "transparent" }),
         s("title", {}, alert.title));

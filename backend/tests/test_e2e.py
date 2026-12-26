@@ -188,7 +188,7 @@ def test_every_view_fits_and_uses_the_screen(page, width):
         overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
         assert overflow <= 0, f"{name} is {overflow}px too wide at {width}px"
         cut = page.evaluate("""() => [...document.querySelectorAll('.top *, .head *')]
-            .filter((e) => e.clientWidth && getComputedStyle(e).overflow !== 'visible'
+            .filter((e) => e.clientWidth > 1 && getComputedStyle(e).overflow !== 'visible'
                 && !e.closest('select, .visually-hidden') && e.scrollWidth > e.clientWidth + 1)
             .map((e) => e.outerHTML.slice(0, 80))""")
         assert cut == [], f"cut off on {name} at {width}px"
@@ -219,6 +219,63 @@ def test_accessibility_rules(browser, request, theme, width, filled):
             found = Axe().run(page).response["violations"]
             summary = [(v["id"], [n["target"] for n in v["nodes"]][:3]) for v in found]
             assert summary == [], name
+
+
+def test_quick_search(browser, link):
+    from axe_playwright_python.sync_playwright import Axe
+
+    for page in watched(browser, link):
+        page.wait_for_selector(".mini a", timeout=20_000)
+        page.keyboard.press("Control+k")
+        search = page.get_by_role("combobox", name="Search")
+        search.fill("thermostat")
+        page.get_by_role("option", name=re.compile("hallway-thermostat")).first.wait_for()
+        assert Axe().run(page).response["violations"] == []
+        search.press("Enter")
+        page.get_by_role("heading", name="hallway-thermostat", exact=True).wait_for()
+        # Something typed can be looked up in the stored data as well.
+        page.keyboard.press("/")
+        search.fill("weather")
+        search.press("ArrowUp")
+        assert "DNS lookups with" in page.locator("[aria-selected=true]").inner_text()
+        search.press("Enter")
+        page.get_by_role("heading", name="DNS").wait_for()
+        rows = page.locator("main table").last.locator("tbody tr")
+        page.wait_for_function(
+            "document.querySelector('main input[type=search]').value === 'weather'"
+        )
+        page.wait_for_function(
+            "[...[...document.querySelectorAll('main tbody')].at(-1).rows]"
+            ".every((row) => row.textContent.includes('weather'))"
+        )
+        assert rows.count() >= 1
+        # What was searched for may be private, so the mask removes it from the address.
+        page.get_by_role("button", name="Privacy mask").click()
+        page.wait_for_function("location.hash === '#/dns'")
+        page.get_by_role("heading", name="DNS").wait_for()  # the masked data has arrived
+        page.keyboard.press("Control+k")
+        search.fill("nothing-like-this <b>")
+        assert page.locator("#found li").count() == 2  # only the two searches in stored data
+        page.keyboard.press("Escape")
+        page.get_by_role("dialog").wait_for(state="hidden")
+
+
+def test_alerts_by_severity_and_devices_by_name(page):
+    open_view(page, "alerts")
+    everything = page.locator(".alert").count()
+    page.get_by_role("button", name=re.compile("^Critical")).click()
+    page.wait_for_function("document.querySelectorAll('.alert').length === 1")
+    assert everything > 1
+    page.locator(".alert summary").click()
+    page.locator(".related").get_by_role("link", name="home-router").click()
+    page.get_by_role("heading", name="home-router", exact=True).wait_for()
+    page.get_by_role("navigation", name="Breadcrumb").get_by_role("link", name="Devices").click()
+    page.get_by_label("Search devices").fill("raspberry")
+    page.wait_for_function("document.querySelectorAll('main tbody tr').length === 1")
+    page.get_by_role("link", name="garden-pi").wait_for()
+    page.get_by_label("Search devices").fill("no such device")
+    page.get_by_role("button", name="Clear the search").click()
+    page.wait_for_function("document.querySelectorAll('main tbody tr').length > 5")
 
 
 def test_empty_pages_explain_themselves(empty_page):

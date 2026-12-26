@@ -26,12 +26,12 @@
   --rail-active: #1e4548;
   --signal: #f2b632;
 
-  --page: #eef2f1;
+  --page: #f4f6f6;
   --surface: #ffffff;
   --sunken: #f3f6f6;
   --ink: #13211f;
   --muted: #536461;
-  --line: #d7e0de;
+  --line: #dde4e3;
   --axis: #8b9b98;
   --grid: #e5ebea;
 
@@ -50,7 +50,8 @@
   --high: #f18a59;
   --critical: #dc3c3d;
   --critical-text: #b3261e;
-  --critical-wash: #fdf0ef;
+  --critical-wash: #fdeeed;
+  --high-wash: #fdf0e8;
   --warn-wash: #fef7e4;
   --good: #0a8f3c;
   --good-text: #006c2b;
@@ -59,6 +60,7 @@
   --radius: 10px;
   --radius-small: 6px;
   --shadow: 0 16px 48px rgb(6 30 32 / 0.22);
+  --lift: 0 1px 2px rgb(6 30 32 / 0.06);
   --gap: 16px;
 }
 
@@ -90,10 +92,12 @@
 
   --info: #9c9c9c;
   --critical-text: #ff9a92;
-  --critical-wash: #2b1717;
+  --critical-wash: #331a1a;
+  --high-wash: #33211a;
   --warn-wash: #2a2312;
   --good: #35b765;
   --good-text: #66d08b;
   --good-wash: #12291b;
   --shadow: 0 16px 48px rgb(0 0 0 / 0.6);
+  --lift: none;
 }

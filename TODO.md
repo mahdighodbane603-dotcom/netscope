@@ -5,6 +5,10 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
 
 ## Open
 
+- [ ] **Docker image.** The files are written and `docker compose config` accepts them, but no image has been built yet.
+      Docker Desktop cannot start on the development computer, because the Windows feature "Virtual Machine
+      Platform" is off. That takes administrator rights and a restart. The job "Docker image" on GitHub builds it and
+      tests demo mode, live capture on Linux and `compose.yaml`.
 - [ ] **Claude as the cloud model.** There is no API key in `.env`. The requests run through Anthropic's real
       library against a pretend server; no answer from Claude itself has been seen.
 - [ ] **Screen readers (manual).** The automatic checks pass, but nobody has tried it with NVDA, Narrator or

@@ -262,7 +262,7 @@ function layerCell(row, most) {
   const bar = h("i");
   bar.style.width = `${(row.packets / most) * 100}%`;
   const cell = h("td", {}, h("span", {}, row.protocol), h("div", { class: "track" }, bar));
-  cell.style.paddingLeft = `${row.depth * 14}px`;
+  cell.style.paddingLeft = `${12 + row.depth * 14}px`;
   return cell;
 }
 

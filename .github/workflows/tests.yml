@@ -43,6 +43,30 @@ jobs:
         if: matrix.python == '3.13'
         run: uv run pytest -m e2e -n 2
 
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: docker compose build
+      - name: Demo mode, with the limits of compose.yaml
+        run: >
+          python3 scripts/smoke_test.py docker run --rm --init --read-only --tmpfs /tmp --cap-drop ALL
+          --security-opt no-new-privileges -p 127.0.0.1:8799:8799 netscope --in-container
+      - name: Live capture on Linux, in the network of the computer
+        run: >
+          python3 scripts/smoke_test.py docker run --rm --init --read-only --tmpfs /tmp --cap-drop ALL
+          --cap-add NET_RAW --user 0 --network host netscope --live
+      - name: Compose
+        run: |
+          docker compose up --detach --wait --wait-timeout 60
+          docker compose logs | grep "127.0.0.1:8737/#token="
+          docker compose port netscope 8737 | grep "^127.0.0.1:"
+          test "$(docker compose exec netscope id -u)" = 10001
+          docker compose exec netscope tshark --version | head -1
+          docker compose down --volumes
+
   start:
     name: Start script
     strategy:
