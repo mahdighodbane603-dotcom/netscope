@@ -151,6 +151,12 @@ class TestPcapImport:
         client.post("/api/sessions/current/stop")
         assert list(tmp_path.glob("*.upload")) == []
 
+    def test_one_upload_at_a_time(self, client, demo_pcap):
+        client.portal.call(client.app.state.upload.acquire)
+        assert upload(client, demo_pcap).status_code == 409
+        client.portal.call(client.app.state.upload.release)
+        assert upload(client, demo_pcap).status_code == 201
+
     def test_file_name_is_cleaned(self, client, demo_pcap):
         session_id = upload(client, demo_pcap, name='../<img src="x">.pcap').json()["session_id"]
         source = client.get(f"/api/sessions/{session_id}").json()["source"]
@@ -178,6 +184,16 @@ class TestInputValidation:
         assert client.put("/api/devices/nonsense", json={"label": "x"}).status_code == 422
         assert client.put(f"/api/devices/{ROUTER}", json={"label": "x" * 61}).status_code == 422
         assert client.put(f"/api/devices/{ROUTER}", json={"label": "x"}).status_code == 404
+
+
+def test_interfaces_show_what_they_carry(client, monkeypatch):
+    cards = [live.Interface("w", "Card", "10.0.0.5", "", True, "wifi", True, 1234)]
+    monkeypatch.setattr(live, "list_interfaces", lambda: cards)
+    assert client.get("/api/interfaces").json()[0] == {
+        "id": "w", "name": "Card", "recommended": True, "kind": "wifi", "connected": True,
+        "ip": "10.0.0.5", "bytes_total": 1234,
+    }  # fmt: skip
+    assert client.get("/api/interfaces", params={"privacy": True}).json()[0]["ip"] != "10.0.0.5"
 
 
 def test_idle_then_demo_with_history(client):
@@ -230,7 +246,7 @@ class TestDiscovery:
     @pytest.fixture(autouse=True)
     def network(self, monkeypatch):
         target = discovery.target_for("10.0.0.5", "", "255.255.255.0")
-        monkeypatch.setattr(discovery, "current_target", lambda: target)
+        monkeypatch.setattr(discovery, "current_target", lambda ip="": target)
         monkeypatch.setattr(discovery, "scan", lambda _: [("10.0.0.1", ROUTER)])
 
     def test_works_without_capture(self, client):
@@ -239,6 +255,16 @@ class TestDiscovery:
         assert (result["network"], result["found"]) == ("10.0.0.0/24", 1)
         devices = client.get(f"/api/sessions/{result['session_id']}/devices").json()
         assert devices[0]["ips"] == ["10.0.0.1"]
+
+    def test_scans_the_chosen_adapter_only(self, client, fake_card, monkeypatch):
+        asked = []
+        target = discovery.target_for("10.0.0.5", "", "255.255.255.0")
+        monkeypatch.setattr(discovery, "current_target", lambda ip="": asked.append(ip) or target)
+        assert client.get("/api/discovery", params={"interface": "card0"}).is_success
+        assert client.post("/api/discovery", json={"interface": "card0"}).is_success
+        assert asked == ["10.0.0.5", "10.0.0.5"]
+        assert client.post("/api/discovery", json={"interface": "other"}).status_code == 409
+        assert client.post("/api/discovery", json={"network": "8.8.8.0/24"}).status_code == 422
 
     def test_real_devices_never_mix_with_demo(self, client):
         client.post("/api/sessions", json={"mode": "demo"})

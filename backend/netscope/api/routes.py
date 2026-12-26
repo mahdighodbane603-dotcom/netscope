@@ -10,7 +10,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from netscope import discovery
 from netscope.agents import AgentService
 from netscope.api import schemas
 from netscope.api.security import require_token
@@ -80,12 +79,20 @@ def read_state(
 
 
 @router.get("/interfaces", tags=["Live view"])
-def list_interfaces() -> list[schemas.Interface]:
-    """Network interfaces that can be captured."""
+def list_interfaces(mask: Mask, refresh: bool = False) -> list[schemas.Interface]:
+    """Network interfaces that can be captured, with traffic counters from the system.
+
+    `refresh` looks again for adapters that were connected in the meantime.
+    """
+    if refresh:
+        live.refresh_interfaces()
     return [
-        schemas.Interface(id=i.id, name=i.name, recommended=i.recommended)
+        schemas.Interface(
+            id=i.id, name=i.name, recommended=i.recommended, kind=i.kind,
+            connected=i.connected, ip=mask(i.ip), bytes_total=i.bytes_total,
+        )
         for i in live.list_interfaces()
-    ]
+    ]  # fmt: skip
 
 
 # -- sessions ------------------------------------------------------------------
@@ -133,6 +140,16 @@ async def import_pcap(
     """
     if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
         raise HTTPException(413, "The file is larger than 500 MB.")
+    if request.app.state.upload.locked():  # one at a time, so the disk limit holds
+        raise HTTPException(409, "Another file is still being opened. Wait for it to finish.")
+    async with request.app.state.upload:
+        path = await _store(request)
+    safe_name = re.sub(r"[^\w .()-]", "_", name)[:100]
+    session_id = await run_in_threadpool(manager.start_pcap, path, safe_name)
+    return schemas.SessionId(session_id=session_id)
+
+
+async def _store(request: Request) -> Path:
     with tempfile.NamedTemporaryFile(
         dir=request.app.state.data_dir, suffix=UPLOAD_SUFFIX, delete=False
     ) as file:
@@ -143,9 +160,7 @@ async def import_pcap(
             file.close()
             path.unlink(missing_ok=True)
             raise
-    safe_name = re.sub(r"[^\w .()-]", "_", name)[:100]
-    session_id = await run_in_threadpool(manager.start_pcap, path, safe_name)
-    return schemas.SessionId(session_id=session_id)
+    return path
 
 
 async def _receive(request: Request, file) -> None:
@@ -253,15 +268,17 @@ def forget_devices(manager: Manager) -> schemas.Forgotten:
 
 
 @router.get("/discovery", tags=["Devices"])
-def read_scan_target() -> schemas.ScanTarget:
-    """The address range a scan would cover."""
-    return schemas.ScanTarget(network=str(discovery.current_target().network))
+def read_scan_target(
+    manager: Manager, interface: Annotated[str, Query(max_length=200)] = ""
+) -> schemas.ScanTarget:
+    """The address range a scan would cover: the private subnet of one adapter, 254 at most."""
+    return schemas.ScanTarget(network=str(manager.scan_target(interface).network))
 
 
 @router.post("/discovery", tags=["Devices"])
-def scan_network(manager: Manager) -> schemas.ScanResult:
-    """Pings the local subnet and adds every device found."""
-    return schemas.ScanResult(**manager.scan_network())
+def scan_network(manager: Manager, body: schemas.Scan | None = None) -> schemas.ScanResult:
+    """Pings the local subnet once and adds every device found."""
+    return schemas.ScanResult(**manager.scan_network(body.interface if body else ""))
 
 
 # -- assistant -----------------------------------------------------------------

@@ -1,10 +1,10 @@
 // The Assistant page: ask, approve what goes to a cloud model, read the answer
 // together with the data it is based on.
 
-import { request } from "./api.js";
-import { deviceName, head, severityBadge } from "./components.js";
-import { h, reconcile, setText } from "./dom.js";
-import * as format from "./format.js";
+import { request } from "../api.js";
+import { deviceName, head, setEmpty, severityBadge, whyEmpty } from "../components.js";
+import { h, reconcile, setText } from "../dom.js";
+import * as format from "../format.js";
 
 const TITLES = { triage: "Ranking of the open alerts", report: "Security report", investigation: "Investigation" };
 const STATES = { running: "Working…", waiting: "Needs your approval", done: "Done", failed: "Failed", cancelled: "Cancelled" };
@@ -44,7 +44,7 @@ export function assistant(app) {
     try {
       const status = await request("GET", "/assistant");
       ready = status.ready;
-      controls.hidden = !ready;
+      controls.hidden = !ready || session === null;
       setup.hidden = ready;
       if (ready) {
         where.className = `where${status.cloud ? " cloud" : ""}`;
@@ -95,14 +95,20 @@ export function assistant(app) {
     if (busy && element.isConnected) timer = setTimeout(load, POLL_EVERY);
   }
 
+  const none = h("section", { class: "panel", hidden: true });
   const element = h("div", { class: "stack" },
     head("Assistant", "Optional AI that explains what NetScope recorded. It can only read stored data. Answers can be wrong, so check the data below each one."),
-    setup, controls, runs);
+    none, setup, controls, runs);
   readStatus();
 
   return {
     element,
     update(state) {
+      const idle = state.mode === "idle";
+      setEmpty(none, idle ? whyEmpty(state) : null);
+      runs.hidden = idle;
+      controls.hidden = idle || !ready;
+      if (idle) return;
       reconcile(device, [...state.devices].sort((a, b) => deviceName(a).localeCompare(deviceName(b))), (d) => d.mac,
         (d) => h("option", { value: d.mac }),
         (option, d) => setText(option, `${deviceName(d)}${d.ips.length ? ` (${d.ips[0]})` : ""}`));
@@ -149,9 +155,9 @@ function updateRun(element, run, act) {
     parts.push(h("div", { class: "row" }, h("span", { class: "muted" }, run.steps.at(-1)?.title ?? "Starting"),
       h("button", { class: "button", type: "button", onclick: () => act(run, "cancel") }, "Cancel")));
   }
-  if (run.error) parts.push(h("p", { class: "check" }, run.error));
+  if (run.error) parts.push(h("p", { class: "check-note" }, run.error));
   if (run.status === "done") parts.push(run.agent === "triage" ? ranking(JSON.parse(run.answer)) : answer(run.answer, (n) => showData(element, n)));
-  if (run.note) parts.push(h("p", { class: "check" }, h("strong", {}, "Check this answer. "), run.note));
+  if (run.note) parts.push(h("p", { class: "check-note" }, h("strong", {}, "Check this answer. "), run.note));
   data.forEach((step) => parts.push(dataTable(step, run)));
   if (run.steps.length) parts.push(stepLog(run));
   element.lastElementChild.replaceChildren(...parts);

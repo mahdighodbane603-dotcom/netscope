@@ -63,6 +63,13 @@ const ICONS = {
   antenna: "M12 12v9M8.5 15.5a5 5 0 1 1 7 0M5.5 18.5a9 9 0 1 1 13 0",
   radar: "M12 12 18 6M12 3a9 9 0 1 0 9 9M12 7.5a4.5 4.5 0 1 0 4.5 4.5",
   close: "M6 6l12 12M18 6 6 18",
+  menu: "M4 7h16M4 12h16M4 17h16",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
+  wifi: "M3 9.5a13 13 0 0 1 18 0M6.5 13a8 8 0 0 1 11 0M10 16.5a3 3 0 0 1 4 0M12 19.5v.1",
+  ethernet: "M5 4h14v11h-3v4H8v-4H5zM9 8v3M12 8v3M15 8v3",
+  virtual: "M4 7l8-4 8 4-8 4zM4 12l8 4 8-4M4 17l8 4 8-4",
+  loopback: "M7 8h9a4 4 0 0 1 0 8H8M11 13l-3 3 3 3",
+  other: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16",
 };
 
 export const icon = (name) =>

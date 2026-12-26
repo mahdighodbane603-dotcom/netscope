@@ -38,7 +38,10 @@ def is_group_address(ip: str) -> bool:
         address = ipaddress.ip_address(ip)
     except ValueError:
         return True
-    return address.is_multicast or address.is_unspecified or ip.endswith(".255")
+    # Only a local network can use .255 as its broadcast address; on the internet
+    # it is an ordinary host.
+    broadcast = ip == "255.255.255.255" or (ip.endswith(".255") and is_local(ip))
+    return address.is_multicast or address.is_unspecified or broadcast
 
 
 @lru_cache(maxsize=4096)

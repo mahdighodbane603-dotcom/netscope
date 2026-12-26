@@ -2,6 +2,7 @@
 
 import time
 
+import pytest
 from scapy.layers.l2 import Ether
 
 from netscope.sources import live
@@ -41,3 +42,21 @@ def test_capture_reads_until_stopped(monkeypatch):
     batches = list(live.capture("c", lambda: next(turns)))
     assert [f.ts for f in batches[0]] == [5.0] * 3
     assert seen == {"iface": "c", "promisc": False} and Socket.closed
+
+
+@pytest.mark.parametrize(
+    ("name", "description", "kind"),
+    [
+        ("Wi-Fi", "Intel(R) Wi-Fi 6 AX201 160MHz", "wifi"),
+        ("Ethernet", "Realtek PCIe GbE Family Controller", "ethernet"),
+        ("Ethernet 2", "VirtualBox Host-Only Ethernet Adapter", "virtual"),
+        ("Loopback Pseudo-Interface 1", "Software Loopback Interface 1", "loopback"),
+        ("lo", "lo", "loopback"),
+        ("enp3s0", "enp3s0", "ethernet"),
+        ("wlp2s0", "wlp2s0", "wifi"),
+        ("docker0", "docker0", "virtual"),
+        ("ppp0", "ppp0", "other"),
+    ],
+)
+def test_adapter_kinds(name, description, kind):
+    assert live.kind_of(name, description) == kind

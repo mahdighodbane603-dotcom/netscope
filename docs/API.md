@@ -28,7 +28,14 @@ Returns 200: object
 
 ### `GET /api/interfaces`
 
-Network interfaces that can be captured.
+Network interfaces that can be captured, with traffic counters from the system.
+
+`refresh` looks again for adapters that were connected in the meantime.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `refresh` | boolean | `False` |
+| `privacy` | boolean | `False` |
 
 Returns 200: list of [Interface](#interface)
 
@@ -182,13 +189,19 @@ Returns 200: [Forgotten](#forgotten)
 
 ### `GET /api/discovery`
 
-The address range a scan would cover.
+The address range a scan would cover: the private subnet of one adapter, 254 at most.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `interface` | string (length ≤ 200) | `''` |
 
 Returns 200: [ScanTarget](#scantarget)
 
 ### `POST /api/discovery`
 
-Pings the local subnet and adds every device found.
+Pings the local subnet once and adds every device found.
+
+Body: [Scan](#scan) or null
 
 Returns 200: [ScanResult](#scanresult)
 
@@ -443,6 +456,16 @@ The server closes the connection with code 1008 if the token or the options are 
 | `id` | string |
 | `name` | string |
 | `recommended` | boolean |
+| `kind` | `wifi`, `ethernet`, `virtual`, `loopback`, `other` |
+| `connected` | boolean |
+| `ip` | string |
+| `bytes_total` | integer |
+
+### Scan
+
+| Field | Type |
+| --- | --- |
+| `interface` | string (length ≤ 200) |
 
 ### ScanResult
 

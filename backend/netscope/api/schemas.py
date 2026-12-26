@@ -32,6 +32,10 @@ class StartLive(Request):
 StartSession = Annotated[StartDemo | StartLive, Field(discriminator="mode")]
 
 
+class Scan(Request):
+    interface: Annotated[str, StringConstraints(max_length=200)] = ""
+
+
 class DeviceLabel(Request):
     label: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 
@@ -184,7 +188,11 @@ class Alert(BaseModel):
 class Interface(BaseModel):
     id: str
     name: str
-    recommended: bool
+    recommended: bool = Field(description="Carries the internet connection")
+    kind: Literal["wifi", "ethernet", "virtual", "loopback", "other"]
+    connected: bool
+    ip: str
+    bytes_total: int = Field(description="Since the system started; compare two readings")
 
 
 class ScanTarget(BaseModel):

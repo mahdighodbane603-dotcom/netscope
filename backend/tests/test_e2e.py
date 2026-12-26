@@ -10,7 +10,10 @@ import pytest
 
 pytestmark = pytest.mark.e2e
 
-VIEWS = ("overview", "alerts", "devices", "connections", "dns", "assistant", "history")
+VIEWS = (
+    "overview", "alerts", "devices", "connections", "dns", "assistant", "history", "settings",
+    "start",
+)  # fmt: skip
 
 
 def wait_for_port(port):
@@ -22,15 +25,14 @@ def wait_for_port(port):
     pytest.fail("The server did not start")
 
 
-@pytest.fixture(scope="module")
-def link(tmp_path_factory):
-    """Starts the real program, exactly as a user would, with demo traffic."""
+def serve(data_dir, *options):
+    """Starts the real program, exactly as a user would, and yields its link."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     command = [
-        sys.executable, "-m", "netscope", "--demo", "--no-browser", "--port", str(port),
-        "--data-dir", str(tmp_path_factory.mktemp("data")),
+        sys.executable, "-m", "netscope", *options, "--no-browser", "--port", str(port),
+        "--data-dir", str(data_dir),
     ]  # fmt: skip
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
     try:
@@ -42,6 +44,16 @@ def link(tmp_path_factory):
     finally:
         process.terminate()
         process.wait(10)
+
+
+@pytest.fixture(scope="module")
+def link(tmp_path_factory):
+    yield from serve(tmp_path_factory.mktemp("data"), "--demo")
+
+
+@pytest.fixture(scope="module")
+def empty_link(tmp_path_factory):
+    yield from serve(tmp_path_factory.mktemp("empty"))
 
 
 @pytest.fixture(scope="module")
@@ -61,30 +73,44 @@ def browser():
         browser.close()
 
 
-@pytest.fixture
-def page(browser, link):
-    context = browser.new_context(viewport={"width": 1366, "height": 900})
+def watched(browser, address, **options):
+    """A page that fails the test when the app itself reports an error."""
+    context = browser.new_context(viewport={"width": 1366, "height": 900}, **options)
     page = context.new_page()
-    page.problems = []
-    page.on("pageerror", lambda e: page.problems.append(str(e)))
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
     # Ad blockers and antivirus programs inject scripts of their own; ignore those.
-    own = link.split("#")[0]
+    own = address.split("#")[0]
     page.on(
         "console",
         lambda m: (
-            m.type == "error" and m.location["url"].startswith(own) and page.problems.append(m.text)
+            m.type == "error" and m.location["url"].startswith(own) and problems.append(m.text)
         ),
     )
-    page.goto(link)
-    page.wait_for_selector(".alert, .mini a", timeout=20_000)
+    page.goto(address)
     yield page
-    assert page.problems == []
+    assert problems == []
     context.close()
+
+
+@pytest.fixture
+def page(browser, link):
+    for page in watched(browser, link):
+        page.wait_for_selector(".alert, .mini a", timeout=20_000)
+        yield page
+
+
+@pytest.fixture
+def empty_page(browser, empty_link):
+    for page in watched(browser, empty_link):
+        page.get_by_role("heading", name="See what your network is doing").wait_for()
+        yield page
 
 
 def open_view(page, name):
     page.evaluate("name => location.hash = `#/${name}`", name)
-    page.wait_for_selector(f'nav a[data-page="{name}"][aria-current]')
+    label = {"start": "New session", "dns": "DNS"}.get(name, name.capitalize())
+    page.wait_for_function("title => document.title.startsWith(title)", arg=label)
 
 
 def test_token_leaves_the_address_bar(page):
@@ -102,14 +128,121 @@ def test_without_the_link_the_dashboard_stays_locked(browser, link):
     context.close()
 
 
-@pytest.mark.parametrize("width", [360, 768, 1366])
-def test_every_view_fits_the_screen(page, width):
-    page.set_viewport_size({"width": width, "height": 800})
+@pytest.mark.parametrize("width", [320, 360, 768, 900, 1366, 1920, 2560, 3840])
+def test_every_view_fits_and_uses_the_screen(page, width):
+    page.set_viewport_size({"width": width, "height": 900})
     for name in VIEWS:
         open_view(page, name)
-        page.wait_for_timeout(400)
+        page.wait_for_timeout(250)
         overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
         assert overflow <= 0, f"{name} is {overflow}px too wide at {width}px"
+        cut = page.evaluate("""() => [...document.querySelectorAll('.top *, .head *')]
+            .filter((e) => e.clientWidth && getComputedStyle(e).overflow !== 'visible'
+                && !e.closest('select, .visually-hidden') && e.scrollWidth > e.clientWidth + 1)
+            .map((e) => e.outerHTML.slice(0, 80))""")
+        assert cut == [], f"cut off on {name} at {width}px"
+        if name != "start":  # the guide is centred on purpose
+            right = page.evaluate(
+                "Math.max(...[...document.querySelectorAll('main .panel, main .figures')]"
+                ".map((e) => e.getBoundingClientRect().right))"
+            )
+            assert width - right < 60, f"{name} leaves {width - right}px empty at {width}px"
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [390, 1366])
+@pytest.mark.parametrize("filled", [True, False])
+def test_accessibility_rules(browser, request, theme, width, filled):
+    from axe_playwright_python.sync_playwright import Axe
+
+    address = request.getfixturevalue("link" if filled else "empty_link")
+    for page in watched(browser, address, color_scheme=theme):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_selector("main h1")
+        # Without a session the guide takes the place of the overview.
+        for name in VIEWS if filled else VIEWS[1:]:
+            open_view(page, name)
+            page.wait_for_timeout(300)
+            if name == "alerts" and filled:
+                page.locator(".alert summary").first.click()
+            found = Axe().run(page).response["violations"]
+            summary = [(v["id"], [n["target"] for n in v["nodes"]][:3]) for v in found]
+            assert summary == [], name
+
+
+def test_empty_pages_explain_themselves(empty_page):
+    page = empty_page
+    for name in ("alerts", "devices", "connections", "dns", "assistant", "history"):
+        open_view(page, name)
+        reason = page.locator(".empty")
+        reason.first.wait_for()
+        assert reason.count() == 1, name
+        assert len(reason.locator("p").inner_text()) > 30
+        assert reason.locator(".button").count() >= 1, name
+    page.get_by_role("link", name="Start a session").click()
+    page.get_by_role("heading", name="1. Choose a network adapter").wait_for()
+
+
+def test_guide_recommends_and_explains(empty_page):
+    page = empty_page
+    adapters = [
+        {"id": "a", "name": "Wi-Fi card", "recommended": True, "kind": "wifi",
+         "connected": True, "ip": "10.0.0.5", "bytes_total": 0},
+        {"id": "b", "name": "Virtual card", "recommended": False, "kind": "virtual",
+         "connected": True, "ip": "10.9.0.5", "bytes_total": 0},
+    ]  # fmt: skip
+
+    def answer(route):
+        adapters[0]["bytes_total"] += 125_000
+        route.fulfill(json=adapters)
+
+    page.route("**/api/interfaces*", answer)
+    page.route("**/api/discovery*", lambda r: r.fulfill(json={"network": "10.0.0.0/24"}))
+    page.reload()
+    assert page.get_by_role("radio", name=re.compile("Wi-Fi card")).is_checked()
+    page.get_by_text("Recommended").wait_for()
+    page.locator(".adapter output", has_text="bit/s").first.wait_for()
+    page.get_by_text("one ping to each address in 10.0.0.0/24").wait_for()
+    page.get_by_text("Show one more adapter").click()
+    page.get_by_role("radio", name=re.compile("Virtual card")).check()
+    # Nothing is scanned before the question is answered.
+    sent = []
+    page.on("request", lambda r: r.method == "POST" and sent.append(r.url))
+    page.get_by_role("button", name="Find devices").click()
+    page.get_by_role("heading", name="Look for devices?").wait_for()
+    page.get_by_role("button", name="Cancel").click()
+    assert sent == []
+
+
+def test_failed_adapters_can_be_retried(empty_page):
+    page = empty_page
+    page.route("**/api/interfaces*", lambda r: r.fulfill(status=200, body="not JSON"))
+    open_view(page, "history")
+    open_view(page, "start")
+    page.get_by_text("The adapters could not be read").wait_for()
+    page.unroute("**/api/interfaces*")
+    page.get_by_role("button", name="Try again").click()
+    page.locator(".adapter, .empty").first.wait_for()
+
+
+def test_keyboard_alone(page):
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.textContent") == "Skip to content"
+    page.locator('nav a[data-page="alerts"]').focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("document.activeElement.id === 'main'")  # focus follows the page
+    assert page.locator("#announcer").inner_text() == "Alerts"
+    page.locator(".alert summary").first.focus()
+    page.keyboard.press("Enter")
+    assert page.locator(".alert[open]").count() == 1
+
+
+def test_menu_on_a_phone(page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_role("button", name="Menu").click()
+    page.locator('nav a[data-page="history"]').click()
+    page.get_by_role("heading", name="History").wait_for()
+    page.locator('nav a[data-page="history"]').wait_for(state="hidden")
 
 
 def test_bandwidth_chart_is_drawn_and_readable(page):
@@ -163,7 +296,7 @@ def test_privacy_mask_hides_everything(page):
 
 def test_dark_mode_is_remembered(page):
     before = page.evaluate("document.documentElement.dataset.theme")
-    page.get_by_role("button", name=re.compile("Use (dark|light) colours")).click()
+    page.get_by_role("button", name=re.compile("(Dark|Light) colours")).click()
     page.reload()
     assert page.evaluate("document.documentElement.dataset.theme") != before
 
@@ -172,12 +305,12 @@ def test_stored_session_and_new_pcap_session(page, tmp_path):
     from netscope.__main__ import _export_demo
 
     _export_demo(tmp_path / "sample.pcap")
-    page.get_by_role("button", name="New session").click()
+    page.get_by_role("link", name="New session").click()
     page.locator("#pcap-file").set_input_files(tmp_path / "sample.pcap")
-    page.get_by_text("PCAP file · finished").wait_for(timeout=30_000)
+    page.get_by_text("Capture file, finished").wait_for(timeout=30_000)
     page.get_by_role("heading", name="1 critical alert to review").wait_for()
     open_view(page, "history")
-    page.get_by_role("link", name="Synthetic home network").first.click()
+    page.locator("main").get_by_role("link", name="Synthetic home network").first.click()
     page.get_by_role("heading", name=re.compile(r"^\d+ alerts$")).wait_for()
     assert page.locator(".alert").count() >= 5
     page.get_by_role("searchbox", name="Search name or client").fill("data-relay")

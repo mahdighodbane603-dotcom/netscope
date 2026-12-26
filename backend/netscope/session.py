@@ -146,9 +146,17 @@ class SessionManager:
             )
         )
 
-    def scan_network(self) -> dict:
+    def scan_target(self, interface_id: str = "") -> discovery.Target:
+        if not interface_id:
+            return discovery.current_target()
+        interface = next((i for i in live.list_interfaces() if i.id == interface_id), None)
+        if interface is None:
+            raise live.CaptureError("That network interface is not available.")
+        return discovery.current_target(interface.ip)
+
+    def scan_network(self, interface_id: str = "") -> dict:
         """Adds discovered devices to the live session, or to a new one."""
-        target = discovery.current_target()
+        target = self.scan_target(interface_id)
         neighbours = discovery.scan(target)
         session = self.session
         if not (session and session.mode in REAL_MODES and session.status in ("running", "ready")):

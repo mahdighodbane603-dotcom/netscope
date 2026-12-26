@@ -8,12 +8,15 @@ their MAC address first. No packets are crafted and no extra rights are needed.
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 import psutil
 
@@ -56,17 +59,22 @@ def target_for(own_ip: str, own_mac: str, netmask: str) -> Target:
     return Target(own_ip, own_mac, network)
 
 
-def current_target() -> Target:
-    """The network behind the default route. Connecting a UDP socket only asks
-    the system which address it would use; nothing is transmitted."""
+def current_target(own_ip: str = "") -> Target:
+    """The network of the adapter with `own_ip`, or the one behind the default route."""
+    own_ip = own_ip or _default_address()
+    mac, netmask = own_addresses().get(own_ip, ("", "255.255.255.0"))
+    return target_for(own_ip, mac, netmask)
+
+
+def _default_address() -> str:
+    """Connecting a UDP socket only asks the system which address it would use;
+    nothing is transmitted."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
             probe.connect(("192.0.2.1", 9))
-            own_ip = probe.getsockname()[0]
+            return probe.getsockname()[0]
         except OSError as error:
             raise DiscoveryError("This computer is not connected to a network.") from error
-    mac, netmask = own_addresses().get(own_ip, ("", "255.255.255.0"))
-    return target_for(own_ip, mac, netmask)
 
 
 def scan(target: Target) -> list[tuple[str, str]]:
@@ -80,13 +88,25 @@ def scan(target: Target) -> list[tuple[str, str]]:
     return found
 
 
-def _ping(ip: str) -> None:
+def system_tool(name: str) -> str:
+    """The full path of a tool that ships with the system.
+
+    Windows also looks in the current folder, so a bare name could start a
+    planted program. There, only the system folder is accepted.
+    """
     if sys.platform == "win32":
-        command = ["ping", "-n", "1", "-w", "500", ip]
+        return str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / f"{name}.exe")
+    return shutil.which(name, path="/usr/bin:/bin:/usr/sbin:/sbin") or name
+
+
+def _ping(ip: str) -> None:
+    ping = system_tool("ping")
+    if sys.platform == "win32":
+        command = [ping, "-n", "1", "-w", "500", ip]
     elif sys.platform == "darwin":
-        command = ["ping", "-c", "1", "-W", "500", ip]
+        command = [ping, "-c", "1", "-W", "500", ip]
     else:
-        command = ["ping", "-c", "1", "-W", "1", ip]
+        command = [ping, "-c", "1", "-W", "1", ip]
     # The ARP table holds the result, so a missing reply is not a failure.
     try:
         subprocess.run(command, capture_output=True, timeout=5, creationflags=_NO_WINDOW)
@@ -97,13 +117,14 @@ def _ping(ip: str) -> None:
 
 
 def read_neighbours() -> list[tuple[str, str]]:
-    command = ["ip", "neigh"] if sys.platform.startswith("linux") else ["arp", "-a"]
+    linux = sys.platform.startswith("linux")
+    command = [system_tool("ip"), "neigh"] if linux else [system_tool("arp"), "-a"]
     try:
         output = subprocess.run(
             command, capture_output=True, timeout=10, creationflags=_NO_WINDOW
         ).stdout
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise DiscoveryError(f"Could not run '{' '.join(command)}'.") from error
+        raise DiscoveryError(f"Could not run '{command[0]}'.") from error
     return parse_neighbours(output.decode(errors="replace"))
 
 

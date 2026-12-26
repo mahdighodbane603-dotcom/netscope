@@ -6,10 +6,13 @@ read: its own, plus broadcasts such as ARP.
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+
+import psutil
 
 from netscope.models import ETHERNET, RawFrame
 
@@ -28,24 +31,64 @@ class Interface:
     ip: str
     mac: str
     recommended: bool
+    kind: str = "other"  # wifi | ethernet | virtual | loopback | other
+    connected: bool = True
+    bytes_total: int = 0  # since the system started; two readings give the speed
+
+
+_KINDS = (
+    ("loopback", re.compile(r"loopback|^lo\d*$", re.I)),
+    ("virtual", re.compile(
+        r"virtual|vmware|hyper-v|vethernet|wsl|docker|vpn|wireguard|tailscale|zerotier|bluetooth"
+        r"|\btap\b|^(?:tap|tun|utun|veth|br-|virbr|docker|wg|awdl|llw|bridge)", re.I,
+    )),
+    ("wifi", re.compile(r"wi-?fi|wireless|wlan|802\.11|airport|^wl", re.I)),
+    ("ethernet", re.compile(r"ethernet|gigabit|\bgbe\b|^(?:eth|en)[\dopsx]", re.I)),
+)  # fmt: skip
+
+
+def kind_of(name: str, description: str) -> str:
+    """A guess from the names the system gives; only used for an icon and a hint."""
+    for kind, pattern in _KINDS:
+        if pattern.search(description) or pattern.search(name):
+            return kind
+    return "other"
 
 
 def list_interfaces() -> list[Interface]:
     from scapy.all import conf
 
     default = getattr(conf.iface, "name", str(conf.iface))
-    found = [
-        Interface(
-            id=nic.name,
-            name=nic.description or nic.name,
-            ip=nic.ip or "",
-            mac=(nic.mac or "").lower(),
-            recommended=nic.name == default,
+    counters = psutil.net_io_counters(pernic=True)
+    states = psutil.net_if_stats()
+    found = []
+    for nic in conf.ifaces.values():
+        if not (nic.is_valid() and nic.ip):
+            continue
+        io, state = counters.get(nic.name), states.get(nic.name)
+        found.append(
+            Interface(
+                id=nic.name,
+                name=nic.description or nic.name,
+                ip=nic.ip or "",
+                mac=(nic.mac or "").lower(),
+                recommended=nic.name == default,
+                kind=kind_of(nic.name, nic.description or ""),
+                connected=state.isup if state else True,
+                bytes_total=io.bytes_sent + io.bytes_recv if io else 0,
+            )
         )
-        for nic in conf.ifaces.values()
-        if nic.is_valid() and nic.ip
-    ]
-    return sorted(found, key=lambda i: (not i.recommended, i.ip.startswith("127."), i.name))
+    return sorted(
+        found, key=lambda i: (not i.recommended, not i.connected, i.kind == "loopback", i.name)
+    )
+
+
+def refresh_interfaces() -> None:
+    """Notices adapters that were connected after NetScope started."""
+    from scapy.all import conf
+
+    conf.ifaces.reload()
+    conf.route.resync()
 
 
 def default_gateway() -> str:

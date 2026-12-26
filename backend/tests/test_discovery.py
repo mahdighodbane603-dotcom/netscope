@@ -1,6 +1,7 @@
 """Discovery is tested with recorded formats; no test touches the network."""
 
 import ipaddress
+from pathlib import Path
 
 import pytest
 
@@ -51,3 +52,11 @@ def test_scan_pings_only_the_subnet_and_adds_this_computer(monkeypatch):
     target = Target("10.0.0.5", own, ipaddress.ip_network("10.0.0.0/29"))
     assert discovery.scan(target) == [("10.0.0.1", "02:00:00:00:00:01"), ("10.0.0.5", own)]
     assert sorted(pinged) == [f"10.0.0.{n}" for n in (1, 2, 3, 4, 6)]
+
+
+def test_system_tools_are_never_taken_from_the_current_folder(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in ("ping", "ping.exe"):
+        (tmp_path / name).write_text("planted")
+    path = discovery.system_tool("ping")
+    assert Path(path).is_absolute() and tmp_path not in Path(path).parents

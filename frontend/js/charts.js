@@ -18,6 +18,24 @@ function niceScale(max) {
   return { top: (step * 4) / 8, step: step / 8 };
 }
 
+const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
+
+/** Round clock times between `start` and `end`, at most `most` of them. */
+function timeTicks(start, end, most) {
+  const step = TIME_STEPS.find((n) => (end - start) / n <= most) ?? Math.ceil((end - start) / most / 604800) * 604800;
+  const zone = new Date(start * 1000).getTimezoneOffset() * 60;
+  const ticks = [];
+  for (let t = Math.ceil((start - zone) / step) * step + zone; t <= end; t += step) ticks.push(t);
+  return ticks.length ? ticks : [start];
+}
+
+/** A small line without axes, for a value that is printed next to it. */
+export function sparkline(path, values, width, height) {
+  const top = Math.max(...values, 1);
+  const point = (v, i) => `${((i * width) / (values.length - 1)).toFixed(1)},${(height - 2 - (v / top) * (height - 4)).toFixed(1)}`;
+  path.setAttribute("d", values.length > 1 ? `M${values.map(point).join("L")}` : `M0,${height - 2}H${width}`);
+}
+
 export class BandwidthChart {
   #data;
   #alerts = [];
@@ -83,12 +101,12 @@ export class BandwidthChart {
       ];
     });
 
-    const labels = Math.max(2, Math.min(6, Math.floor(this.width / 130)));
     const long = times.at(-1) - times[0] > 86400;
-    const axis = Array.from({ length: labels }, (_, i) => {
-      const time = times[Math.round((i * (times.length - 1)) / (labels - 1))];
-      const anchor = i === 0 ? "start" : i === labels - 1 ? "end" : "middle";
-      return s("text", { x: this.#x(time), y: this.height - 6, "text-anchor": anchor }, long ? format.date(time) : format.clock(time));
+    const axis = timeTicks(times[0], times.at(-1), Math.max(2, Math.floor(this.width / (long ? 170 : 120)))).map((time) => {
+      const x = this.#x(time);
+      const edge = long ? 70 : 30;
+      const anchor = x - MARGIN.left < edge ? "start" : this.width - x < edge ? "end" : "middle";
+      return s("text", { x, y: this.height - 5, "text-anchor": anchor }, long ? format.date(time) : format.clock(time));
     });
 
     const lines = SERIES.map((x) => {

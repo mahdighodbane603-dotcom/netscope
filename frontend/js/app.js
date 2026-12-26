@@ -1,20 +1,34 @@
-// Connects the pieces: routing, live updates, the top bar and user actions.
+// Connects the pieces: routing, live updates, the frame and user actions.
 
 import { LiveUpdates, readToken, request } from "./api.js";
-import { assistant } from "./assistant.js";
-import { h, icon, setText } from "./dom.js";
-import * as views from "./views.js";
+import { sparkline } from "./charts.js";
+import { MODES, deviceName } from "./components.js";
+import { h, icon, s, setText } from "./dom.js";
+import * as format from "./format.js";
+import { assistant } from "./pages/assistant.js";
+import { history, storedSession } from "./pages/history.js";
+import { alerts, connections, devices, dns } from "./pages/live.js";
+import { overview } from "./pages/overview.js";
+import { settings } from "./pages/settings.js";
+import { locked, start } from "./pages/start.js";
 
+/** name: [label, view(app, id)]. An id can follow the name, as in #/history/7. */
 const PAGES = {
-  overview: ["Overview", views.overview],
-  alerts: ["Alerts", views.alerts],
-  devices: ["Devices", views.devices],
-  connections: ["Connections", views.connections],
-  dns: ["DNS", views.dns],
+  overview: ["Overview", overview],
+  alerts: ["Alerts", alerts],
+  devices: ["Devices", devices],
+  connections: ["Connections", connections],
+  dns: ["DNS", dns],
   assistant: ["Assistant", assistant],
-  history: ["History", views.history],
+  history: ["History", (app, id) => (/^\d+$/.test(id) ? storedSession(app, Number(id)) : history(app))],
+  settings: ["Settings", settings],
+  start: ["New session", start],
 };
-const NEEDS_SESSION = new Set(["overview", "alerts", "devices", "connections", "dns", "assistant"]);
+const MENU = {
+  Monitor: ["overview", "alerts", "devices", "connections", "dns"],
+  Investigate: ["assistant", "history"],
+  "Set up": ["settings"],
+};
 const REFRESH_EVERY = 5000;
 
 const $ = (id) => document.getElementById(id);
@@ -28,8 +42,8 @@ class App {
   focusAlert = null;
   #view = null;
   #shown = "";
-  #lost = h("p", { class: "notice", hidden: true }, "Connection to NetScope lost. Trying again…");
-  #problem = h("p", { class: "notice", hidden: true });
+  #lost = h("p", { class: "notice", hidden: true, role: "status" }, "Connection to NetScope lost. Trying again. If this stays, check that it is still running in the terminal.");
+  #problem = h("p", { class: "notice", hidden: true, role: "status" });
 
   run() {
     this.#buildFrame();
@@ -37,7 +51,10 @@ class App {
       this.lock();
       return;
     }
-    window.addEventListener("hashchange", () => this.redraw());
+    window.addEventListener("hashchange", () => {
+      this.#openMenu(false);
+      this.redraw();
+    });
     this.#acceptDroppedFiles();
     this.live = new LiveUpdates({
       options: this.#options,
@@ -63,56 +80,81 @@ class App {
   }
 
   lock() {
-    this.#view = views.locked();
+    this.#view = locked();
     main.replaceChildren(this.#view.element);
-    $("tools").replaceChildren(this.themeButton);
-    $("nav").hidden = true;
+    $("tools").replaceChildren();
+    $("nav").hidden = this.maskButton.hidden = this.menuButton.hidden = true;
   }
 
   // -- drawing ------------------------------------------------------------------
 
   redraw() {
     if (!this.state) return;
-    const [, page = "overview", id] = location.hash.split("/");
-    const name = page in PAGES ? page : "overview";
-    const idle = this.state.mode === "idle";
-    // A new view is only built when the page itself changes.
-    const wanted = idle && NEEDS_SESSION.has(name) ? "welcome" : `${name}/${id ?? ""}/${this.privacy}`;
+    const [, page = "overview", id = ""] = location.hash.split("/");
+    let name = page in PAGES ? page : "overview";
+    // Without a session there is nothing to summarise, so the guide takes its place.
+    if (name === "overview" && this.state.mode === "idle") name = "start";
+    const wanted = `${name}/${id}/${this.privacy}`;
     if (wanted !== this.#shown) {
+      const first = !this.#shown;
       this.#shown = wanted;
-      this.#view = wanted === "welcome" ? views.welcome(this)
-        : name === "history" && /^\d+$/.test(id ?? "") ? views.storedSession(this, Number(id))
-          : PAGES[name][1](this);
+      const [label, view] = PAGES[name];
+      this.#view = view(this, decodeURIComponent(id));
       main.replaceChildren(this.#lost, this.#problem, this.#view.element);
       window.scrollTo(0, 0);
-      document.title = wanted === "welcome" ? "NetScope" : `${PAGES[name][0]} · NetScope`;
+      document.title = `${label} | NetScope`;
+      if (!first && !dialog.open) {
+        // Keyboard and screen reader users continue at the top of the new page.
+        main.focus({ preventScroll: true });
+        setText($("announcer"), label);
+      }
     }
-    if (!idle) this.#view.update(this.state);
+    this.#view.update(this.state);
     this.#updateFrame(name);
   }
 
   #buildFrame() {
-    this.themeButton = h("button", { class: "button icon", type: "button", onclick: () => this.#switchTheme() });
-    this.#showTheme();
-    this.stopButton = h("button", { class: "button collapses", type: "button", hidden: true, title: "Stop", onclick: () => this.#act("POST", "/sessions/current/stop") }, icon("stop"), h("span", {}, "Stop"));
+    this.themeButton = h("button", { type: "button", onclick: () => this.setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") });
     this.maskButton = h("button", {
-      class: "button collapses", type: "button", "aria-pressed": this.privacy,
-      title: "Hide addresses and names, for screenshots and recordings", onclick: () => this.#switchPrivacy(),
+      type: "button", "aria-pressed": this.privacy, title: "Hide addresses and names, for screenshots and recordings", onclick: () => this.#switchPrivacy(),
     }, icon("mask"), h("span", {}, "Privacy mask"));
-    $("tools").append(this.stopButton,
-      h("button", { class: "button primary collapses", type: "button", title: "New session", onclick: () => this.#newSession() }, icon("plus"), h("span", {}, "New session")),
-      this.maskButton, this.themeButton);
-    $("nav").append(...Object.entries(PAGES).map(([name, [label]]) =>
-      h("a", { href: `#/${name}`, "data-page": name }, icon(name), h("span", {}, label), name === "alerts" && h("b", { hidden: true }))));
+    $("rail-tools").append(this.maskButton, this.themeButton);
+    this.#showTheme();
+    this.stopButton = h("button", { class: "button collapses", type: "button", hidden: true, title: "Stop", onclick: () => this.act("POST", "/sessions/current/stop") }, icon("stop"), h("span", {}, "Stop"));
+    this.menuButton = h("button", { class: "button icon menu-button", type: "button", "aria-label": "Menu", "aria-expanded": "false", "aria-controls": "rail", onclick: () => this.#openMenu(true) }, icon("menu"));
+    document.querySelector(".top").prepend(this.menuButton);
+    $("tools").append(this.stopButton, h("a", { class: "button primary collapses", href: "#/start", title: "New session" }, icon("plus"), h("span", {}, "New session")));
+    for (const [group, names] of Object.entries(MENU)) {
+      $("nav").append(h("h2", {}, group), ...names.map((name) =>
+        h("a", { href: `#/${name}`, "data-page": name, title: PAGES[name][0] }, icon(name), h("span", {}, PAGES[name][0]), name === "alerts" && h("b", { hidden: true }))));
+    }
+    this.pulsePath = s("path");
+    this.pulseRate = h("strong");
+    $("pulse").append(s("svg", { viewBox: "0 0 132 30", preserveAspectRatio: "none", "aria-hidden": "true" }, this.pulsePath), this.pulseRate);
+    $("pulse").hidden = true;
+    $("rail").addEventListener("keydown", (event) => { if (event.key === "Escape") this.#openMenu(false); });
+  }
+
+  #openMenu(open) {
+    const rail = $("rail");
+    if (rail.classList.contains("open") === open) return;
+    rail.classList.toggle("open", open);
+    this.menuButton.setAttribute("aria-expanded", open);
+    this.shade?.remove();
+    if (open) {
+      this.shade = h("div", { class: "shade", onclick: () => this.#openMenu(false) });
+      document.body.append(this.shade);
+      $("nav").querySelector("a").focus();
+    } else if (rail.contains(document.activeElement)) this.menuButton.focus();
   }
 
   #updateFrame(page) {
-    const { mode, status, source, alerts = [], error, storage_failed: storageFailed } = this.state;
-    for (const link of $("nav").children) {
+    const { mode, status, source = "", alerts: found = [], error, storage_failed: storageFailed, series, rate, packets } = this.state;
+    for (const link of $("nav").querySelectorAll("a")) {
       if (link.dataset.page === page) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    const open = alerts.filter((a) => !a.reviewed && a.severity !== "info").length;
+    const open = found.filter((a) => !a.reviewed && a.severity !== "info").length;
     const badge = $("nav").querySelector("b");
     badge.hidden = open === 0;
     setText(badge, open);
@@ -120,10 +162,17 @@ class App {
 
     const running = status === "running";
     this.stopButton.hidden = !running;
-    const label = mode === "idle" ? "" : `${views.MODES[mode]} · ${status}`;
+    const label = mode === "idle" ? "No session" : `${MODES[mode]}, ${status}`;
     if ($("source").dataset.label !== label + source) {
       $("source").dataset.label = label + source;
-      $("source").replaceChildren(...(label ? [h("span", { class: `pill ${running ? "on" : status === "error" ? "bad" : ""}` }, h("i"), label), h("span", { class: "muted" }, source)] : []));
+      $("source").replaceChildren(h("span", { class: `pill ${running ? "on" : status === "error" ? "bad" : ""}` }, h("i"), label), h("span", { class: "name" }, source));
+    }
+    const live = running && mode !== "pcap" && Boolean(series);
+    $("pulse").hidden = !live;
+    if (live) {
+      const points = series.download.map((v, i) => v + series.upload[i] + series.local[i]).slice(-60);
+      sparkline(this.pulsePath, points, 132, 30);
+      setText(this.pulseRate, format.rate(rate));
     }
     const problem = error || (storageFailed ? "Results could not be saved to the database. Is the disk full?" : "");
     this.#problem.hidden = !problem;
@@ -132,15 +181,14 @@ class App {
 
   #showTheme() {
     const dark = document.documentElement.dataset.theme === "dark";
-    this.themeButton.replaceChildren(icon(dark ? "sun" : "moon"));
-    this.themeButton.title = dark ? "Use light colours" : "Use dark colours";
-    this.themeButton.setAttribute("aria-label", this.themeButton.title);
+    this.themeButton.replaceChildren(icon(dark ? "sun" : "moon"), h("span", {}, dark ? "Light colours" : "Dark colours"));
   }
 
-  #switchTheme() {
-    const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    localStorage.setItem("netscope-theme", theme);
-    document.documentElement.dataset.theme = theme;
+  setTheme(theme) {
+    if (theme === "system") localStorage.removeItem("netscope-theme");
+    else localStorage.setItem("netscope-theme", theme);
+    const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = theme === "system" ? system : theme;
     this.#showTheme();
   }
 
@@ -149,6 +197,8 @@ class App {
     localStorage.setItem("netscope-privacy", this.privacy ? "on" : "off");
     this.maskButton.setAttribute("aria-pressed", this.privacy);
     main.replaceChildren(); // nothing unmasked stays visible while waiting
+    $("source").replaceChildren();
+    $("source").dataset.label = "";
     this.#shown = "";
     this.state = null;
     this.live.setOptions(this.#options);
@@ -173,7 +223,8 @@ class App {
     this.toastTimer = setTimeout(() => { $("toast").hidden = true; }, 6000);
   }
 
-  async #act(method, path, options) {
+  /** Sends a request and shows a problem. Returns the answer, or null after a problem. */
+  async act(method, path, options) {
     try {
       return (await request(method, path, options)) ?? true;
     } catch (error) {
@@ -182,51 +233,54 @@ class App {
     }
   }
 
-  #showDialog(title, ...content) {
+  showDialog(title, ...content) {
     dialog.replaceChildren(
       h("header", {}, h("h2", { id: "dialog-title" }, title),
         h("button", { class: "button icon", type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close"))),
       ...content);
     if (!dialog.open) dialog.showModal();
+    return () => dialog.close();
   }
 
   /** Asks before something that cannot be undone or that reaches the network. */
-  #confirm(title, text, label) {
+  confirm(title, text, label) {
     return new Promise((resolve) => {
       let answer = false;
-      this.#showDialog(title, h("p", {}, text), h("div", { class: "row" },
+      this.showDialog(title, h("p", {}, text), h("div", { class: "row" },
         h("button", { class: "button primary", type: "button", onclick: () => { answer = true; dialog.close(); } }, label),
         h("button", { class: "button", type: "button", onclick: () => dialog.close() }, "Cancel")));
       dialog.addEventListener("close", () => resolve(answer), { once: true });
     });
   }
 
-  #newSession() {
-    this.#showDialog("Start a new session", views.startOptions(this));
+  /** A running capture is never ended by accident. */
+  async #mayReplace() {
+    if (this.state?.mode !== "live" || this.state.status !== "running") return true;
+    return this.confirm("End the running capture?", "Only one session can run at a time. The current one stops, and its results stay in the history.", "End it and continue");
   }
 
   async start(body) {
-    if (await this.#act("POST", "/sessions", { json: body })) this.#showResult();
+    if ((await this.#mayReplace()) && (await this.act("POST", "/sessions", { json: body }))) this.#showResult();
   }
 
   async openFile(file) {
-    if (!file) return;
+    if (!file || !(await this.#mayReplace())) return;
     this.toast(`Opening ${file.name}…`);
-    if (await this.#act("POST", "/sessions/pcap", { query: { name: file.name }, body: file })) {
+    if (await this.act("POST", "/sessions/pcap", { query: { name: file.name }, body: file })) {
       $("toast").hidden = true;
       this.#showResult();
     }
   }
 
-  async scan() {
-    const target = await this.#act("GET", "/discovery");
+  async scan(adapter = "") {
+    const target = await this.act("GET", "/discovery", { query: { interface: adapter } });
     if (!target) return;
     const range = this.privacy ? "your local network" : target.network;
-    if (!(await this.#confirm("Scan the local network?", `NetScope will ping every address in ${range} once. Only do this on a network you own or have permission to test.`, "Scan network"))) return;
-    this.toast("Looking for devices. This takes a few seconds…");
-    const result = await this.#act("POST", "/discovery");
+    if (!(await this.confirm("Look for devices?", `NetScope will ping every address in ${range} once. Only do this on a network you own or have permission to test.`, "Start looking"))) return;
+    this.toast("Looking for devices. This takes about 10 seconds…");
+    const result = await this.act("POST", "/discovery", { json: { interface: adapter } });
     if (!result) return;
-    this.toast(`Found ${result.found} device${result.found === 1 ? "" : "s"}.`);
+    this.toast(`Found ${format.plural(result.found, "device")}.`);
     this.#showResult("#/devices");
   }
 
@@ -244,7 +298,7 @@ class App {
   }
 
   async review(sessionId, number, reviewed) {
-    const done = await this.#act("PUT", `/sessions/${sessionId}/alerts/${number}`, { json: { reviewed } });
+    const done = await this.act("PUT", `/sessions/${sessionId}/alerts/${number}`, { json: { reviewed } });
     const alert = sessionId === this.state?.session_id && this.state.alerts?.find((a) => a.number === number);
     if (done && alert) {
       alert.reviewed = reviewed;
@@ -257,23 +311,23 @@ class App {
     const input = h("input", { id: "device-label", maxlength: 60, value: device.label, placeholder: device.hostname || "For example: Kitchen speaker" });
     const save = async (event) => {
       event.preventDefault();
-      if (await this.#act("PUT", `/devices/${device.mac}`, { json: { label: input.value } })) dialog.close();
+      if (await this.act("PUT", `/devices/${device.mac}`, { json: { label: input.value } })) dialog.close();
     };
-    this.#showDialog("Name this device", h("form", { onsubmit: save },
-      h("label", { for: "device-label" }, `${views.deviceName(device)}, ${device.mac}`),
+    this.showDialog("Name this device", h("form", { class: "stack tight", onsubmit: save },
+      h("label", { for: "device-label" }, `${deviceName(device)}, ${device.mac}`),
       h("div", { class: "row" }, input, h("button", { class: "button primary", type: "submit" }, "Save name"))));
     input.focus();
   }
 
   async deleteSession(id, done) {
-    if (!(await this.#confirm("Delete this session?", "Its connections, DNS records, devices and alerts are removed from the database. This cannot be undone.", "Delete session"))) return;
-    if (await this.#act("DELETE", `/sessions/${id}`)) done();
+    if (!(await this.confirm("Delete this session?", "Its connections, DNS records, devices and alerts are removed from the database. This cannot be undone.", "Delete session"))) return;
+    if (await this.act("DELETE", `/sessions/${id}`)) done();
   }
 
   async forgetDevices() {
-    if (!(await this.#confirm("Forget all known devices?", "The names you gave are deleted, and the next capture learns the network from scratch.", "Forget devices"))) return;
-    const result = await this.#act("DELETE", "/devices");
-    if (result) this.toast(`Forgot ${result.forgotten} device${result.forgotten === 1 ? "" : "s"}.`);
+    if (!(await this.confirm("Forget all known devices?", "The names you gave are deleted, and the next capture learns the network from scratch.", "Forget devices"))) return;
+    const result = await this.act("DELETE", "/devices");
+    if (result) this.toast(`Forgot ${format.plural(result.forgotten, "device")}.`);
   }
 
   #acceptDroppedFiles() {

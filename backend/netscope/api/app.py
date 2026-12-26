@@ -69,6 +69,7 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
     app.state.repository = repository
     app.state.manager = SessionManager(repository)
     app.state.redactor = Redactor()
+    app.state.upload = asyncio.Lock()
     app.state.agents = AgentService(repository, database_path, app.state.redactor, env_file)
 
     @app.middleware("http")
