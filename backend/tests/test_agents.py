@@ -206,6 +206,26 @@ class TestLookups:
         assert "without a search" in hidden.note
         assert "without a search" not in data.run("dns_lookups", {"sort": "most_failures"}).note
 
+    def test_a_search_of_the_model_that_finds_nothing_shows_everything(self, data):
+        for name in ("connections", "dns_lookups", "alerts", "devices"):
+            assert data.run(name, {"search": "typo"}).rows == []  # people get what they ask for
+            table = data.run(name, {"search": "typo"}, widen=True)
+            assert table.rows == data.run(name, {}).rows, name
+            assert table.note.startswith("Nothing matched the search"), name
+            assert "typo" not in table.note
+        assert not data.run("connections", {"search": "SMB"}, widen=True).note
+
+    def test_failed_names_are_added_below_a_narrow_search(self, world, data):
+        found = "INSERT INTO dns_records (session_id, client_ip, name, type, first_seen, last_seen,"
+        found += " queries, answers, failures) VALUES (?, ?, 'good.example', 'A', ?, ?, 9, 9, 0)"
+        with world.repository._db.transaction() as tx:
+            tx.execute(found, (world.session_id, NAS, NOW, NOW))
+        assert len(data.run("dns_lookups", {"search": "good"}).rows) == 1
+        table = data.run("dns_lookups", {"search": "good"}, widen=True)
+        assert [row[0] for row in table.rows] == ["good.example", INJECTION]
+        assert "outside the search: 1 of the names" in table.note
+        assert INJECTION not in table.note  # recorded names never leave the data block
+
     def test_shares_add_up_per_service(self, data):
         table = data.run("top_traffic", {"group_by": "service"})
         assert [row[:3] for row in table.rows] == [
@@ -317,6 +337,23 @@ class TestAgents:
         model = MockModel(Reply("Yes."))
         world.run(model, "chat", "Is that normal?")
         assert "Who is busiest?" in model.requests[0]["texts"][0]
+
+    def test_a_narrow_search_after_another_question_still_finds_the_failures(self, world):
+        """What qwen3:4b did: it kept the device of the earlier question in its search."""
+        world.run(
+            MockModel(wants("alerts", search="family-nas"), Reply("A scan. [1]")), "chat", "?"
+        )
+        model = MockModel(wants("dns_lookups", search="family-nas"), Reply("One name. [1]"))
+        world.run(model, "chat", "Which names did not exist?")
+        answer = model.requests[1]["texts"][1]
+        assert "Nothing matched the search" in answer and "previous-instructions" in answer
+
+    def test_muted_alerts_are_not_ranked(self, world):
+        with world.repository._db.transaction() as tx:
+            tx.execute("UPDATE alerts SET muted = 1 WHERE number = 2")
+        ranking = {"ranking": [{"alert": 2, "explanation": "x"}, {"alert": 1, "explanation": "y"}]}
+        run = world.run(MockModel(Reply(json.dumps(ranking))), "triage")
+        assert [a["alert"] for a in json.loads(run["answer"])] == [1]
 
     def test_a_wrong_lookup_is_explained_to_the_model_and_logged(self, world):
         model = MockModel(wants("run_command", command="arp -d"), Reply("I cannot do that."))

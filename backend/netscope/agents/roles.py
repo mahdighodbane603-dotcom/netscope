@@ -167,7 +167,7 @@ def _explore(run: Run, system: str, task: str) -> str:
         results = []
         for call in reply.calls[:4]:
             try:
-                table = run.lookup(call.name, call.arguments)
+                table = run.lookup(call.name, call.arguments, widen=True)
                 text = as_prompt(run.lookups, table)
             except (ValueError, TypeError) as error:
                 text = f"This lookup failed. {_reason(error)}"

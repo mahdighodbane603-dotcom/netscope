@@ -18,6 +18,7 @@ from netscope.db import ReadOnlyDatabase
 from netscope.redact import Redactor
 
 ROWS = 20
+_FAILED_NAMES = 10
 _TEXT = 160  # longer values are cut before they reach a model
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f]")
 _SEVERITIES = {"critical": 0, "high": 1, "medium": 2, "info": 3}
@@ -128,14 +129,48 @@ class Lookups:
             )
             redactor.remember(row["name"] for row in rows)
 
-    def run(self, name: str, arguments: dict[str, Any]) -> Table:
-        """Raises ValueError when the lookup does not exist or an argument is wrong."""
+    def run(self, name: str, arguments: dict[str, Any], *, widen: bool = False) -> Table:
+        """Raises ValueError when the lookup does not exist or an argument is wrong.
+
+        Small models often search for something that is not there and then conclude
+        that nothing was recorded. With `widen`, they get everything instead, and a
+        note that says so.
+        """
         if name not in LOOKUPS:
             raise ValueError(f"There is no lookup called {name!r}.")
         checked = LOOKUPS[name](**arguments)
         if self._redactor and getattr(checked, "search", ""):
             checked.search = self._redactor.restore(checked.search)
-        return getattr(self, f"_{name}")(checked)
+        lookup = getattr(self, f"_{name}")
+        table = lookup(checked)
+        if not (widen and getattr(checked, "search", "").strip()):
+            return table
+        if not table.rows:
+            checked.search = ""
+            table = lookup(checked)
+            if table.rows:
+                # The search text stays out of the note, which the model may trust.
+                table.note = (
+                    "Nothing matched the search, so what it asked for is not in this data. "
+                    f"These are the entries without that search. {table.note}"
+                ).strip()
+        if name == "dns_lookups":
+            self._add_failed_names(table, checked)
+        return table
+
+    def _add_failed_names(self, table: Table, asked: DnsLookups) -> None:
+        """Puts the names that do not exist below a list that leaves them out."""
+        everything = DnsLookups(sort="most_failures", period=asked.period)
+        known = {tuple(row) for row in table.rows}
+        column = table.columns.index("Name did not exist")
+        failed = [row for row in self._dns_lookups(everything).rows if row[column]]
+        extra = [row for row in failed if tuple(row) not in known][:_FAILED_NAMES]
+        if extra:
+            table.rows += extra
+            table.note += (
+                f" Added at the end, outside the search: {len(extra)} of the names that did not "
+                "exist, asked by any device."
+            )
 
     def mask_text(self, text: str) -> str:
         """Hides addresses and known device names in something the user typed."""
@@ -264,13 +299,13 @@ class Lookups:
         names = self._names()
         found = _Rows([
             ("From", "ip"), ("From device", "name"), ("To", "ip"), ("To device", "name"),
-            ("Service", "service"), ("Port", "size"), ("Sent", "size"), ("Received", "size"),
-            ("First seen", "time"), ("Last seen", "time"),
+            ("Server name", "name"), ("Service", "service"), ("Port", "size"),
+            ("Sent", "size"), ("Received", "size"), ("First seen", "time"), ("Last seen", "time"),
         ])  # fmt: skip
         for row in rows:
             found.rows.append([
                 row["client_ip"], names.get(row["client_ip"], ""), row["server_ip"],
-                names.get(row["server_ip"], ""), row["service"],
+                names.get(row["server_ip"], ""), row["server_name"], row["service"],
                 f"{row['server_port']}/{row['transport']}", _size(row["bytes_sent"]),
                 _size(row["bytes_received"]), _when(row["first_seen"]), _when(row["last_seen"]),
             ])  # fmt: skip
@@ -315,7 +350,9 @@ class Lookups:
     def _alerts(self, wanted: Alerts) -> Table:
         scope = self._scope(wanted.period)
         rows = self._db.query(f"SELECT * FROM alerts WHERE {scope.where}", scope.parameters)
-        rows.sort(key=lambda r: (r["reviewed"], _SEVERITIES[r["severity"]], -r["last_seen"]))
+        rows.sort(
+            key=lambda r: (r["reviewed"] or r["muted"], _SEVERITIES[r["severity"]], -r["last_seen"])
+        )
         if wanted.search:
             pattern = self._mentions(wanted.search)
             rows = [
@@ -329,9 +366,10 @@ class Lookups:
             measured = "; ".join(
                 f"{e['label']}: {e['observed']}" for e in json.loads(row["evidence"])
             )
+            state = "yes" if row["reviewed"] else "muted" if row["muted"] else "no"
             found.rows.append([
                 row["number"], row["severity"], row["title"], row["summary"], measured,
-                _when(row["first_seen"]), "yes" if row["reviewed"] else "no",
+                _when(row["first_seen"]), state,
             ])  # fmt: skip
         title = _searched("Alerts", wanted.search) + f", {scope.title}"
         return self._table(title, found, len(rows), scope.note)

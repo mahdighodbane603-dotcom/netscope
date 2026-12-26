@@ -68,9 +68,10 @@ class Run:
 
     # -- used by the agents ------------------------------------------------------
 
-    def lookup(self, name: str, arguments: dict) -> Table:
+    def lookup(self, name: str, arguments: dict, *, widen: bool = False) -> Table:
+        """`widen` is for searches the model chose itself, see Lookups.run."""
         self._stop_if_cancelled()
-        table = self._data.run(name, arguments)
+        table = self._data.run(name, arguments, widen=widen)
         self.lookups += 1
         self._sources.append(json.dumps(table.rows, ensure_ascii=False))
         self.log(
