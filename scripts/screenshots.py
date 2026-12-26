@@ -1,0 +1,99 @@
+"""Takes the README screenshots from demo mode, using the installed Chrome or Edge.
+
+    uv run python scripts/screenshots.py
+
+A fresh server with an empty temporary database is started for this, so no real
+device, address or session can appear in a picture.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from playwright.sync_api import Browser, Error, Page, sync_playwright
+
+OUTPUT = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
+PORT = 8799
+
+
+def launch(playwright) -> Browser:
+    for channel in ("chrome", "msedge"):
+        try:
+            return playwright.chromium.launch(channel=channel)
+        except Error:
+            continue
+    raise SystemExit("Install Chrome or Edge first.")
+
+
+def open_page(browser: Browser, link: str, theme: str, width: int, height: int) -> Page:
+    context = browser.new_context(
+        viewport={"width": width, "height": height},
+        device_scale_factor=1.5,
+        color_scheme=theme,
+        reduced_motion="reduce",
+    )
+    page = context.new_page()
+    page.goto(link)
+    page.wait_for_selector(".mini a")
+    page.wait_for_timeout(1500)
+    if page.locator(".source").inner_text().find("Demo") < 0 and width > 760:
+        raise SystemExit("Refusing to take pictures outside demo mode.")
+    return page
+
+
+def shoot(page: Page, name: str, view: str | None = None) -> None:
+    if view:
+        page.evaluate("v => location.hash = `#/${v}`", view)
+        page.wait_for_timeout(1500)
+    page.screenshot(path=OUTPUT / f"{name}.png")
+    print(f"{name}.png")
+
+
+def main() -> None:
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data:
+        command = [sys.executable, "-m", "netscope", "--demo", "--no-browser",
+                   "--port", str(PORT), "--data-dir", data]  # fmt: skip
+        server = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        try:
+            link = next(m[0] for line in server.stdout if (m := re.search(r"http://\S+", line)))
+            time.sleep(8)  # let ten minutes of history load and reach the database
+            with sync_playwright() as playwright:
+                browser = launch(playwright)
+                take_all(browser, link)
+                browser.close()
+        finally:
+            server.terminate()
+            server.wait(10)
+
+
+def take_all(browser: Browser, link: str) -> None:
+    page = open_page(browser, link, "light", 1366, 1060)
+    shoot(page, "overview-light")
+    shoot(page, "devices", "devices")
+    shoot(page, "connections", "connections")
+    shoot(page, "dns", "dns")
+    shoot(page, "history", "history")
+
+    page = open_page(browser, link, "dark", 1366, 1060)
+    shoot(page, "overview-dark")
+    page.evaluate("location.hash = '#/alerts'")
+    page.locator(".alert.critical summary").first.click()
+    page.locator(".alert.critical").first.scroll_into_view_if_needed()
+    page.wait_for_timeout(500)
+    shoot(page, "alert-details-dark")
+    page.get_by_role("button", name="Privacy mask").click()
+    page.wait_for_timeout(1500)
+    shoot(page, "privacy-mask-dark", "overview")
+
+    page = open_page(browser, link, "light", 390, 844)
+    shoot(page, "mobile")
+
+
+if __name__ == "__main__":
+    main()
