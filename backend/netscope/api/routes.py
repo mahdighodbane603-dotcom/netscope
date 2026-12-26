@@ -8,16 +8,20 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Path as ApiPath
 from starlette.concurrency import run_in_threadpool
 
+from netscope import __version__
 from netscope.agents import AgentService
 from netscope.api import schemas
 from netscope.api.security import require_token
 from netscope.db import Repository
+from netscope.packets import CaptureStore
 from netscope.redact import Redactor
 from netscope.session import SessionManager
 from netscope.sources import live
 from netscope.sources.pcap import looks_like_pcap
+from netscope.wireshark import Wireshark
 
 MAX_UPLOAD = 500 * 1024 * 1024
 UPLOAD_SUFFIX = ".upload"
@@ -41,6 +45,14 @@ def _agents(request: Request) -> AgentService:
     return request.app.state.agents
 
 
+def _wireshark(request: Request) -> Wireshark:
+    return request.app.state.wireshark
+
+
+def _captures(request: Request) -> CaptureStore:
+    return request.app.state.captures
+
+
 def _mask(request: Request, privacy: Privacy = False):
     """Returns the function every reading endpoint passes its result through."""
     redactor: Redactor = request.app.state.redactor
@@ -51,6 +63,8 @@ Privacy = Annotated[bool, Query(description="Replace addresses and names with st
 Manager = Annotated[SessionManager, Depends(_manager)]
 Repo = Annotated[Repository, Depends(_repository)]
 Agents = Annotated[AgentService, Depends(_agents)]
+Tool = Annotated[Wireshark, Depends(_wireshark)]
+Captures = Annotated[CaptureStore, Depends(_captures)]
 Mask = Annotated[Any, Depends(_mask)]
 Limit = Annotated[int, Query(ge=1, le=500)]
 Offset = Annotated[int, Query(ge=0, le=10_000_000)]
@@ -111,8 +125,10 @@ def list_sessions(
 def start_session(body: schemas.StartSession, manager: Manager) -> schemas.SessionId:
     """Starts demo mode or a live capture. Ends the current session."""
     if isinstance(body, schemas.StartLive):
-        return schemas.SessionId(session_id=manager.start_live(body.interface))
-    return schemas.SessionId(session_id=manager.start_demo())
+        session_id = manager.start_live(body.interface, body.keep_packets)
+    else:
+        session_id = manager.start_demo(keep_packets=body.keep_packets)
+    return schemas.SessionId(session_id=session_id)
 
 
 @router.post(
@@ -131,12 +147,15 @@ def start_session(body: schemas.StartSession, manager: Manager) -> schemas.Sessi
     },
 )
 async def import_pcap(
-    request: Request, manager: Manager, name: Annotated[str, Query(max_length=255)] = "capture"
+    request: Request,
+    manager: Manager,
+    name: Annotated[str, Query(max_length=255)] = "capture",
+    keep_packets: bool = False,
 ) -> schemas.SessionId:
     """Analyses a capture file sent as the raw request body.
 
     The type is checked on the first bytes, before the rest is accepted. The
-    file is deleted as soon as it has been read.
+    file is deleted as soon as it has been read, unless `keep_packets` is set.
     """
     if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
         raise HTTPException(413, "The file is larger than 500 MB.")
@@ -145,7 +164,7 @@ async def import_pcap(
     async with request.app.state.upload:
         path = await _store(request)
     safe_name = re.sub(r"[^\w .()-]", "_", name)[:100]
-    session_id = await run_in_threadpool(manager.start_pcap, path, safe_name)
+    session_id = await run_in_threadpool(manager.start_pcap, path, safe_name, keep_packets)
     return schemas.SessionId(session_id=session_id)
 
 
@@ -251,6 +270,101 @@ def review_alert(
         raise HTTPException(404, "Unknown alert.")
 
 
+# -- packets -------------------------------------------------------------------
+
+
+def _packet_file(session: ExistingSession, captures: Captures, privacy: Privacy = False) -> Path:
+    if privacy:
+        # Contents cannot be masked reliably, so they are not shown at all.
+        raise HTTPException(409, "Turn off the privacy mask to look inside packets.")
+    path = captures.path(session["id"])
+    if path is None:
+        raise HTTPException(404, "The packets of this session were not kept.")
+    return path
+
+
+PacketPath = Annotated[Path, Depends(_packet_file)]
+Filter = Annotated[str, Query(max_length=500, description="A Wireshark display filter")]
+
+
+@router.get("/system", tags=["Packets"])
+def read_system(wireshark: Tool, refresh: bool = False) -> schemas.System:
+    """Whether live capture and Wireshark are available on this computer."""
+    if refresh:
+        wireshark.look_again()
+    problem = live.capture_problem()
+    return schemas.System(
+        version=__version__, tshark=wireshark.version, wireshark=wireshark.gui is not None,
+        capture=not problem, capture_problem=problem,
+    )  # fmt: skip
+
+
+@router.get("/sessions/{session_id}/packet-file", tags=["Packets"])
+def read_packet_file(
+    session: ExistingSession, captures: Captures, repository: Repo
+) -> schemas.PacketFile:
+    """Whether the packets were kept, and when they will be deleted."""
+    path = captures.path(session["id"])
+    if path is None:
+        return schemas.PacketFile(kept=False, bytes=0, delete_at=None)
+    file, hours = path.stat(), repository.settings()["packet_hours"]
+    return schemas.PacketFile(kept=True, bytes=file.st_size, delete_at=file.st_mtime + hours * 3600)
+
+
+@router.delete("/sessions/{session_id}/packet-file", status_code=204, tags=["Packets"])
+def delete_packet_file(session: ExistingSession, manager: Manager, captures: Captures) -> None:
+    """Deletes the saved packets now. The results of the session stay."""
+    current = manager.session
+    if current and current.id == session["id"] and current.status == "running":
+        raise HTTPException(409, "Stop the capture first; it is still saving packets.")
+    if captures.path(session["id"]) and not captures.delete(session["id"]):
+        raise HTTPException(409, "The file is open in another program. Close it and try again.")
+
+
+@router.get("/sessions/{session_id}/packets", tags=["Packets"])
+def list_packets(
+    path: PacketPath, wireshark: Tool, filter: Filter = "", limit: Limit = 100, offset: Offset = 0
+) -> schemas.PacketPage:
+    """Saved packets in order, as TShark describes them. Needs Wireshark."""
+    items, more = wireshark.packets(path, filter, offset, limit)
+    return schemas.PacketPage(items=items, more=more)
+
+
+@router.get("/sessions/{session_id}/packets/{number}", tags=["Packets"])
+def read_packet(
+    path: PacketPath, number: Annotated[int, ApiPath(ge=1, le=2**31)], wireshark: Tool
+) -> schemas.PacketDetails:
+    """One packet, layer by layer, with its bytes."""
+    return schemas.PacketDetails(**wireshark.packet(path, number))
+
+
+@router.get("/sessions/{session_id}/conversations/{transport}/{stream}", tags=["Packets"])
+def read_conversation(
+    path: PacketPath,
+    transport: Literal["tcp", "udp"],
+    stream: Annotated[int, ApiPath(ge=0, le=2**31)],
+    wireshark: Tool,
+) -> schemas.Conversation:
+    """What both sides of one conversation sent, in order, up to 200 KB."""
+    return schemas.Conversation(**wireshark.conversation(path, transport, stream))
+
+
+@router.get("/sessions/{session_id}/protocols", tags=["Packets"])
+def read_protocols(
+    session: ExistingSession, manager: Manager, mask: Mask
+) -> schemas.ProtocolDetails:
+    """TShark's protocol overview and remarks. Contains no packet contents."""
+    details = manager.protocols(session["id"])
+    empty = {"tree": [], "notes": []}
+    return mask({"available": details is not None, **(details or empty)})
+
+
+@router.post("/sessions/{session_id}/wireshark", status_code=204, tags=["Packets"])
+def open_in_wireshark(path: PacketPath, body: schemas.OpenWireshark, wireshark: Tool) -> None:
+    """Opens the saved packets in the Wireshark window on this computer."""
+    wireshark.open(path, body.filter)
+
+
 # -- devices -------------------------------------------------------------------
 
 
@@ -345,12 +459,19 @@ def cancel_run(run_id: schemas.RowId, agents: Agents) -> None:
 
 @router.get("/settings", tags=["Settings"])
 def read_settings(repository: Repo) -> schemas.Settings:
-    return schemas.Settings(retention_days=repository.retention_days())
+    return schemas.Settings(**repository.settings())
 
 
 @router.put("/settings", tags=["Settings"])
-def change_settings(body: schemas.Settings, repository: Repo) -> schemas.Settings:
+def change_settings(
+    body: schemas.Settings, repository: Repo, captures: Captures
+) -> schemas.Settings:
     """Saves the settings and deletes data that is now too old."""
-    repository.set_retention_days(body.retention_days)
+    repository.change_settings(body.model_dump(exclude_unset=True))
+    clean_up(repository, captures)
+    return schemas.Settings(**repository.settings())
+
+
+def clean_up(repository: Repository, captures: CaptureStore) -> None:
     repository.delete_old_data()
-    return body
+    captures.delete_old(repository.settings()["packet_hours"], repository.session_ids())

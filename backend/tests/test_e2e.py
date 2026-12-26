@@ -11,8 +11,8 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 VIEWS = (
-    "overview", "alerts", "devices", "connections", "dns", "assistant", "history", "settings",
-    "start",
+    "overview", "alerts", "devices", "connections", "dns", "packets", "assistant", "history",
+    "settings", "start",
 )  # fmt: skip
 
 
@@ -52,6 +52,14 @@ def link(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def has_tshark():
+    from netscope.wireshark import Wireshark
+
+    if not Wireshark().tshark:
+        pytest.skip("Wireshark is not installed")
+
+
+@pytest.fixture(scope="module")
 def empty_link(tmp_path_factory):
     yield from serve(tmp_path_factory.mktemp("empty"))
 
@@ -84,7 +92,10 @@ def watched(browser, address, **options):
     page.on(
         "console",
         lambda m: (
-            m.type == "error" and m.location["url"].startswith(own) and problems.append(m.text)
+            m.type == "error"
+            and m.location["url"].startswith(own)
+            and "status of 422" not in m.text  # a wrong filter is an ordinary answer
+            and problems.append(m.text)
         ),
     )
     page.goto(address)
@@ -172,7 +183,7 @@ def test_accessibility_rules(browser, request, theme, width, filled):
 
 def test_empty_pages_explain_themselves(empty_page):
     page = empty_page
-    for name in ("alerts", "devices", "connections", "dns", "assistant", "history"):
+    for name in ("alerts", "devices", "connections", "dns", "packets", "assistant", "history"):
         open_view(page, name)
         reason = page.locator(".empty")
         reason.first.wait_for()
@@ -286,8 +297,9 @@ def test_connection_search_reads_the_database(page):
 def test_privacy_mask_hides_everything(page):
     for name in VIEWS:
         open_view(page, name)
-        if page.get_by_role("button", name="Privacy mask").get_attribute("aria-pressed") != "true":
-            page.get_by_role("button", name="Privacy mask").click()
+        mask = page.get_by_role("button", name="Privacy mask", exact=True)
+        if mask.get_attribute("aria-pressed") != "true":
+            mask.click()
         page.wait_for_timeout(1500)
         text = page.inner_text("body").replace(".env.example", "")
         assert len(text) > 200
@@ -315,6 +327,38 @@ def test_stored_session_and_new_pcap_session(page, tmp_path):
     assert page.locator(".alert").count() >= 5
     page.get_by_role("searchbox", name="Search name or client").fill("data-relay")
     page.locator('td[data-label="Name"]', has_text="data-relay.example").first.wait_for()
+
+
+def test_look_inside_packets(empty_page, tmp_path, has_tshark):
+    from test_packets import conversation
+
+    page = empty_page
+    path = conversation.__wrapped__(tmp_path)
+    page.locator("#keep-file").check()
+    page.locator("#pcap-file").set_input_files(path)
+    page.get_by_text("Capture file, finished").wait_for(timeout=20_000)
+    page.wait_for_timeout(1500)
+    open_view(page, "connections")
+    page.get_by_role("link", name="Packets between 10.0.0.5 and 10.0.0.9").first.click()
+    page.get_by_role("button", name="Packet 4").wait_for()
+    assert "tcp.port == 80" in page.locator("#display-filter").input_value()
+    page.get_by_role("button", name="Packet 4").press("Enter")
+    page.locator(".layers summary", has_text="Hypertext Transfer Protocol").click()
+    assert page.locator(".bytes .on").count() > 20
+    page.get_by_role("button", name="Follow conversation").click()
+    page.locator(".talk", has_text="GET /secret-page").wait_for()
+    assert page.locator(".talk pre").count() == 2
+    page.keyboard.press("Escape")
+    page.locator("#display-filter").fill("nonsense(")
+    page.keyboard.press("Enter")
+    page.get_by_text("The filter is not valid").wait_for()
+    page.get_by_role("button", name="DNS", exact=True).click()
+    page.get_by_role("button", name="Packet 6").wait_for()
+    assert page.locator(".packets tbody tr").count() == 1
+    page.get_by_role("button", name="Delete them now").click()
+    page.get_by_role("button", name="Delete packets").click()
+    page.get_by_text("were not saved").wait_for()
+    page.get_by_role("heading", name="Protocol layers").wait_for()
 
 
 class TestAssistant:

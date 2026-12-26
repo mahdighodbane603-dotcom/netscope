@@ -19,6 +19,7 @@ const clockFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: 
 const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export const clock = (seconds) => clockFormat.format(seconds * 1000);
+export const preciseClock = (seconds) => `${clock(seconds)}.${String(Math.floor((seconds % 1) * 1000)).padStart(3, "0")}`;
 export const date = (seconds) => dateFormat.format(seconds * 1000);
 
 export function duration(seconds) {

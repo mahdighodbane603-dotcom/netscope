@@ -63,6 +63,8 @@ const ICONS = {
   antenna: "M12 12v9M8.5 15.5a5 5 0 1 1 7 0M5.5 18.5a9 9 0 1 1 13 0",
   radar: "M12 12 18 6M12 3a9 9 0 1 0 9 9M12 7.5a4.5 4.5 0 1 0 4.5 4.5",
   close: "M6 6l12 12M18 6 6 18",
+  packets: "M4 5h16v14H4zM4 10h16M9 10v9M12.5 14h4",
+  open: "M10 5H5v14h14v-5M14 4h6v6M20 4l-9 9",
   menu: "M4 7h16M4 12h16M4 17h16",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
   wifi: "M3 9.5a13 13 0 0 1 18 0M6.5 13a8 8 0 0 1 11 0M10 16.5a3 3 0 0 1 4 0M12 19.5v.1",

@@ -16,14 +16,18 @@ export function start(app) {
   let chosen = "";
   let timer = 0;
   let network = "";
+  const keepBox = (name) => h("input", { type: "checkbox", id: `keep-${name}`, "aria-describedby": `keep-${name}-help` });
+  const keep = { live: keepBox("live"), demo: keepBox("demo"), file: keepBox("file") };
+  const keepLine = (name) => h("div", { class: "option" }, keep[name], h("label", { for: `keep-${name}` }, "Save packet contents to look inside them"),
+    h("small", { id: `keep-${name}-help` }, "Stays on this computer and is deleted automatically."));
   const list = h("fieldset", { class: "adapters" }, h("legend", { class: "visually-hidden" }, "Network adapter"), loading());
   const range = h("dd", {}, "one ping to each address of your local network, 254 at most");
   const scan = h("button", { class: "button primary", type: "button", disabled: true, onclick: () => app.scan(chosen) }, "Find devices");
-  const capture = h("button", { class: "button primary", type: "button", disabled: true, onclick: () => app.start({ mode: "live", interface: chosen }) }, "Capture traffic");
-  const file = h("input", { type: "file", id: "pcap-file", accept: ".pcap,.pcapng,.cap", class: "visually-hidden", tabindex: -1, "aria-label": "Capture file", onchange: () => app.openFile(file.files[0]) });
+  const capture = h("button", { class: "button primary", type: "button", disabled: true, onclick: () => app.start({ mode: "live", interface: chosen, keep_packets: keep.live.checked }) }, "Capture traffic");
+  const file = h("input", { type: "file", id: "pcap-file", accept: ".pcap,.pcapng,.cap", class: "visually-hidden", tabindex: -1, "aria-label": "Capture file", onchange: () => app.openFile(file.files[0], keep.file.checked) });
 
   const facts = (rows) => h("dl", {}, rows.map(([name, value]) => [h("dt", {}, name), value instanceof Node ? value : h("dd", {}, value)]));
-  const choice = (symbol, title, text, rows, button) => h("section", { class: "panel choice" }, h("h3", {}, icon(symbol), title), h("p", {}, text), facts(rows), button);
+  const choice = (symbol, title, text, rows, button, extra) => h("section", { class: "panel choice" }, h("h3", {}, icon(symbol), title), h("p", {}, text), facts(rows), extra, button);
 
   const element = h("div", { class: "guide" },
     h("div", { class: "intro" }, h("h1", { tabindex: -1 }, "See what your network is doing"),
@@ -44,15 +48,15 @@ export function start(app) {
           ["Sends", "nothing, it only listens"],
           ["Shows", "connections, DNS lookups, bandwidth and alerts for this computer, plus what others announce to everyone"],
           ["Does not show", "private traffic between other devices, because it never reaches this computer"],
-        ], capture))),
+        ], capture, keepLine("live")))),
     h("section", { class: "step" }, h("h2", {}, "Or start without your own network"),
       h("p", {}, "Useful for a first look, or to examine a recording from somewhere else."),
       h("div", { class: "choices" },
         h("section", { class: "panel choice" }, h("h3", {}, icon("play"), "Try the demo"),
-          h("p", {}, "An invented home network with a story that sets off every kind of alert."),
-          h("button", { class: "button", type: "button", onclick: () => app.start({ mode: "demo" }) }, "Start demo")),
+          h("p", {}, "An invented home network with a story that sets off every kind of alert."), keepLine("demo"),
+          h("button", { class: "button", type: "button", onclick: () => app.start({ mode: "demo", keep_packets: keep.demo.checked }) }, "Start demo")),
         h("section", { class: "panel choice" }, h("h3", {}, icon("file"), "Open a capture file"),
-          h("p", {}, "PCAP or PCAPNG, up to 500 MB, for example from Wireshark. You can also drop it anywhere on this page."), file,
+          h("p", {}, "PCAP or PCAPNG, up to 500 MB, for example from Wireshark. You can also drop it anywhere on this page."), keepLine("file"), file,
           h("button", { class: "button", type: "button", onclick: () => file.click() }, "Choose file")))));
 
   function choose(id) {

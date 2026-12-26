@@ -60,3 +60,27 @@ def test_capture_reads_until_stopped(monkeypatch):
 )
 def test_adapter_kinds(name, description, kind):
     assert live.kind_of(name, description) == kind
+
+
+def test_adapters_never_disappear_while_they_are_refreshed(monkeypatch):
+    """Scapy empties its list before it fills it again."""
+    from threading import Thread
+
+    from scapy.all import conf
+
+    before = {i.id for i in live.list_interfaces()}
+    original = type(conf.ifaces).reload
+
+    def slow(self):
+        saved = dict(self.data)
+        self.data.clear()
+        time.sleep(0.2)
+        self.data.update(saved)
+
+    monkeypatch.setattr(type(conf.ifaces), "reload", slow)
+    refresh = Thread(target=live.refresh_interfaces)
+    refresh.start()
+    time.sleep(0.05)
+    assert {i.id for i in live.list_interfaces()} == before
+    refresh.join()
+    monkeypatch.setattr(type(conf.ifaces), "reload", original)

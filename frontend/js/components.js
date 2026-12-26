@@ -253,7 +253,17 @@ export function recordTable({ path, columns, sorts, searchLabel, nothing, privac
   return { element, load };
 }
 
-export const connectionTable = (sessionId, options) => recordTable({
+/** The display filter for one row of the connections table. */
+export function connectionFilter(c) {
+  const field = c.server_ip.includes(":") ? "ipv6.addr" : "ip.addr";
+  const hosts = `${field} == ${c.client_ip} && ${field} == ${c.server_ip}`;
+  return c.server_port ? `${hosts} && ${c.transport}.port == ${c.server_port}` : hosts;
+}
+
+export const packetsLink = (sessionId, filter = "") => `#/packets/${sessionId}/${encodeURIComponent(filter)}`;
+
+/** With `packets`, every row leads to its saved packets. */
+export const connectionTable = (sessionId, { packets = false, ...options }) => recordTable({
   path: `/sessions/${sessionId}/connections`,
   searchLabel: "Search address, service or port",
   nothing: { title: "No connections were recorded", text: "Only traffic with IP addresses is listed here." },
@@ -266,6 +276,7 @@ export const connectionTable = (sessionId, options) => recordTable({
     { label: "Sent", number: true, value: (c) => format.bytes(c.bytes_sent) },
     { label: "Received", number: true, value: (c) => format.bytes(c.bytes_received) },
     { label: "Last active", value: (c) => format.clock(c.last_seen), title: (c) => format.date(c.last_seen) },
+    ...(packets && !options.privacy() ? [{ label: "Inspect", value: (c) => h("a", { href: packetsLink(sessionId, connectionFilter(c)), "aria-label": `Packets between ${c.client_ip} and ${c.server_ip}` }, "Packets") }] : []),
   ],
   ...options,
 });

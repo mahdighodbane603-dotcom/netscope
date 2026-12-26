@@ -9,25 +9,48 @@ export function settings(app) {
   return {
     element: h("div", { class: "stack" },
       head("Settings", "Stored on this computer. Changes apply at once."),
-      h("div", { class: "settings" }, storedData(app), knownDevices(app), appearance(app))),
+      h("div", { class: "settings" }, storedData(app), wiresharkStatus(app), knownDevices(app), appearance(app))),
     update() {},
   };
 }
 
 function storedData(app) {
   const days = h("input", { type: "number", id: "retention", min: 0, max: 3650, required: true, "aria-describedby": "retention-help" });
-  request("GET", "/settings").then((x) => { days.value = x.retention_days; }, app.fail);
+  const hours = h("input", { type: "number", id: "packet-hours", min: 1, max: 168, required: true, "aria-describedby": "hours-help" });
+  request("GET", "/settings").then((x) => { days.value = x.retention_days; hours.value = x.packet_hours; }, app.fail);
   async function save(event) {
     event.preventDefault();
     const wanted = Number(days.value);
-    if (await app.act("PUT", "/settings", { json: { retention_days: wanted } })) {
+    if (await app.act("PUT", "/settings", { json: { retention_days: wanted, packet_hours: Number(hours.value) } })) {
       app.toast(wanted ? `Sessions older than ${format.plural(wanted, "day")} are now deleted automatically.` : "Sessions are now kept until you delete them.");
     }
   }
   return panel("Stored sessions", h("form", { class: "stack tight", onsubmit: save },
     h("label", { class: "field", for: "retention" }, "Delete sessions after this many days"),
-    h("div", { class: "row" }, days, h("button", { class: "button", type: "submit" }, "Save")),
-    h("p", { class: "muted small", id: "retention-help" }, "Use 0 to keep everything. Lowering the number deletes older sessions at once.")));
+    h("div", {}, days),
+    h("p", { class: "muted small", id: "retention-help" }, "Use 0 to keep everything. Lowering the number deletes older sessions at once."),
+    h("label", { class: "field", for: "packet-hours" }, "Delete saved packet contents after this many hours"),
+    h("div", {}, hours),
+    h("p", { class: "muted small", id: "hours-help" }, "Only for sessions where you chose to save them. At most 168 hours, one week."),
+    h("div", {}, h("button", { class: "button", type: "submit" }, "Save"))));
+}
+
+function wiresharkStatus(app) {
+  const text = h("p", { role: "status" }, "Looking for Wireshark…");
+  async function look(refresh) {
+    try {
+      const system = await app.system(refresh);
+      text.replaceChildren(system.tshark
+        ? `TShark ${system.tshark} was found${system.wireshark ? ", and the Wireshark window can be opened from the Packets page." : ", but not the Wireshark window."}`
+        : "Not found. NetScope works without it, but cannot look inside packets.");
+    } catch (error) {
+      app.fail(error);
+    }
+  }
+  look(false);
+  return panel("Wireshark", h("div", { class: "stack tight" }, text,
+    h("div", { class: "row" }, h("button", { class: "button", type: "button", onclick: () => look(true) }, "Look again"),
+      h("a", { href: "https://www.wireshark.org/download.html", target: "_blank", rel: "noreferrer" }, "Get Wireshark"))));
 }
 
 function knownDevices(app) {

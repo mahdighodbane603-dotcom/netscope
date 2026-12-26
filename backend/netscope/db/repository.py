@@ -208,6 +208,23 @@ class Repository:
             for row in rows
         ]
 
+    def session_ids(self) -> list[int]:
+        return [row["id"] for row in self._db.query("SELECT id FROM sessions")]
+
+    def save_protocols(self, session_id: int, details: dict) -> None:
+        with self._db.transaction() as tx:  # the session may be gone by now
+            tx.execute(
+                "INSERT OR REPLACE INTO protocol_details "
+                "SELECT id, ?, ? FROM sessions WHERE id = ?",
+                (json.dumps(details["tree"]), json.dumps(details["notes"]), session_id),
+            )
+
+    def protocols(self, session_id: int) -> dict | None:
+        rows = self._db.query(
+            "SELECT tree, notes FROM protocol_details WHERE session_id = ?", (session_id,)
+        )
+        return {key: json.loads(value) for key, value in rows[0].items()} if rows else None
+
     # -- changes made by the user ------------------------------------------------
 
     def review_alert(self, session_id: int, number: int, reviewed: bool) -> bool:
@@ -307,13 +324,15 @@ class Repository:
 
     # -- settings and clean-up ---------------------------------------------------
 
-    def retention_days(self) -> int:
-        rows = self._db.query("SELECT value FROM settings WHERE key = 'retention_days'")
-        return int(rows[0]["value"])
+    def settings(self) -> dict[str, int]:
+        return {r["key"]: int(r["value"]) for r in self._db.query("SELECT * FROM settings")}
 
-    def set_retention_days(self, days: int) -> None:
+    def change_settings(self, changes: dict[str, int]) -> None:
         with self._db.transaction() as tx:
-            tx.execute("UPDATE settings SET value = ? WHERE key = 'retention_days'", (str(days),))
+            tx.executemany(
+                "UPDATE settings SET value = ? WHERE key = ?",
+                [(str(value), key) for key, value in changes.items()],
+            )
 
     def delete_old_data(self, now: float | None = None) -> int:
         """Applies the retention setting. Returns the number of deleted sessions.
@@ -322,7 +341,7 @@ class Repository:
         PCAP does not make it vanish at once. The device inventory stays: without
         it, devices you already know would be reported as new.
         """
-        days = self.retention_days()
+        days = self.settings()["retention_days"]
         if days == 0:
             return 0
         cutoff = (now or time.time()) - days * DAY

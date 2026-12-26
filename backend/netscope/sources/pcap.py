@@ -8,6 +8,7 @@ from typing import BinaryIO
 
 from netscope.decoder import SUPPORTED_LINKTYPES
 from netscope.models import RawFrame
+from netscope.packets import PacketWriter
 
 _MAGICS = {
     b"\xa1\xb2\xc3\xd4", b"\xd4\xc3\xb2\xa1",  # pcap, microseconds
@@ -79,15 +80,10 @@ def _read(file: BinaryIO) -> Iterator[RawFrame]:
 
 
 def write_pcap(path: Path, frames: Iterable[RawFrame]) -> int:
-    from scapy.utils import RawPcapWriter
-
-    count = 0
-    with RawPcapWriter(str(path), linktype=1) as writer:
-        writer.write_header(None)
-        for frame in frames:
-            sec = int(frame.ts)
-            writer.write_packet(
-                frame.data, sec=sec, usec=int((frame.ts - sec) * 1e6), wirelen=frame.wire_len
-            )
-            count += 1
-    return count
+    path.unlink(missing_ok=True)
+    writer = PacketWriter(path)
+    try:
+        writer.write(frames)
+    finally:
+        writer.close()
+    return writer.count

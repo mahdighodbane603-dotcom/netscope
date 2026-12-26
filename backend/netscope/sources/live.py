@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from threading import RLock
 
 import psutil
 
@@ -18,6 +19,7 @@ from netscope.models import ETHERNET, RawFrame
 
 _BATCH_SECONDS = 0.25
 _BATCH_FRAMES = 2000
+_interfaces = RLock()  # Scapy's list is empty for a moment while it reloads
 
 
 class CaptureError(RuntimeError):
@@ -62,7 +64,9 @@ def list_interfaces() -> list[Interface]:
     counters = psutil.net_io_counters(pernic=True)
     states = psutil.net_if_stats()
     found = []
-    for nic in conf.ifaces.values():
+    with _interfaces:
+        cards = list(conf.ifaces.values())
+    for nic in cards:
         if not (nic.is_valid() and nic.ip):
             continue
         io, state = counters.get(nic.name), states.get(nic.name)
@@ -87,8 +91,18 @@ def refresh_interfaces() -> None:
     """Notices adapters that were connected after NetScope started."""
     from scapy.all import conf
 
-    conf.ifaces.reload()
-    conf.route.resync()
+    with _interfaces:
+        conf.ifaces.reload()
+        conf.route.resync()
+
+
+def capture_problem() -> str:
+    """Why live capture cannot work here, as far as that is known without trying."""
+    from scapy.all import conf
+
+    if sys.platform == "win32" and not conf.use_pcap:
+        return _explain(OSError("pcap"))
+    return ""
 
 
 def default_gateway() -> str:

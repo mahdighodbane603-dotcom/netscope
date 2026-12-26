@@ -173,7 +173,7 @@ class TestInputValidation:
     @pytest.mark.parametrize("days", [-1, 3651, "many", None])
     def test_retention(self, client, days):
         assert client.put("/api/settings", json={"retention_days": days}).status_code == 422
-        assert client.get("/api/settings").json() == {"retention_days": 30}
+        assert client.get("/api/settings").json() == {"retention_days": 30, "packet_hours": 24}
 
     def test_paging_sorting_and_ids(self, client, imported):
         url = f"/api/sessions/{imported}/connections"

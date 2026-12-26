@@ -65,11 +65,12 @@ Returns 201: [SessionId](#sessionid)
 
 Analyses a capture file sent as the raw request body.
 
-The type is checked on the first bytes, before the rest is accepted. The file is deleted as soon as it has been read.
+The type is checked on the first bytes, before the rest is accepted. The file is deleted as soon as it has been read, unless `keep_packets` is set.
 
 | Parameter | Type | Default |
 | --- | --- | --- |
 | `name` | string (length ≤ 255) | `'capture'` |
+| `keep_packets` | boolean | `False` |
 
 Body: `application/octet-stream`
 
@@ -164,6 +165,101 @@ Marks an alert as reviewed or open.
 | `session_id` | integer | required |
 
 Body: [AlertReview](#alertreview)
+
+Returns 204
+
+## Packets
+
+### `GET /api/system`
+
+Whether live capture and Wireshark are available on this computer.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `refresh` | boolean | `False` |
+
+Returns 200: [System](#system)
+
+### `GET /api/sessions/{session_id}/packet-file`
+
+Whether the packets were kept, and when they will be deleted.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+
+Returns 200: [PacketFile](#packetfile)
+
+### `DELETE /api/sessions/{session_id}/packet-file`
+
+Deletes the saved packets now. The results of the session stay.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+
+Returns 204
+
+### `GET /api/sessions/{session_id}/packets`
+
+Saved packets in order, as TShark describes them. Needs Wireshark.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `filter` | string (length ≤ 500) | `''` |
+| `limit` | integer (≥ 1, ≤ 500) | `100` |
+| `offset` | integer (≥ 0, ≤ 10000000) | `0` |
+| `privacy` | boolean | `False` |
+
+Returns 200: [PacketPage](#packetpage)
+
+### `GET /api/sessions/{session_id}/packets/{number}`
+
+One packet, layer by layer, with its bytes.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `number` | integer (≥ 1, ≤ 2147483648) | required |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [PacketDetails](#packetdetails)
+
+### `GET /api/sessions/{session_id}/conversations/{transport}/{stream}`
+
+What both sides of one conversation sent, in order, up to 200 KB.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `transport` | `tcp`, `udp` | required |
+| `stream` | integer (≥ 0, ≤ 2147483648) | required |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [Conversation](#conversation)
+
+### `GET /api/sessions/{session_id}/protocols`
+
+TShark's protocol overview and remarks. Contains no packet contents.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [ProtocolDetails](#protocoldetails)
+
+### `POST /api/sessions/{session_id}/wireshark`
+
+Opens the saved packets in the Wireshark window on this computer.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Body: [OpenWireshark](#openwireshark)
 
 Returns 204
 
@@ -394,6 +490,22 @@ The server closes the connection with code 1008 if the token or the options are 
 | `total` | integer |
 | `items` | list of [Connection](#connection) |
 
+### Conversation
+
+| Field | Type |
+| --- | --- |
+| `client` | string |
+| `server` | string |
+| `parts` | list of [ConversationPart](#conversationpart) |
+| `cut` | boolean |
+
+### ConversationPart
+
+| Field | Type |
+| --- | --- |
+| `side` | `0`, `1` |
+| `text` | string |
+
 ### Device
 
 | Field | Type |
@@ -461,6 +573,85 @@ The server closes the connection with code 1008 if the token or the options are 
 | `ip` | string |
 | `bytes_total` | integer |
 
+### OpenWireshark
+
+| Field | Type |
+| --- | --- |
+| `filter` | string (length ≤ 500) |
+
+### PacketDetails
+
+| Field | Type |
+| --- | --- |
+| `number` | integer |
+| `layers` | list of [PacketField](#packetfield) |
+| `bytes` | string |
+
+### PacketField
+
+| Field | Type |
+| --- | --- |
+| `name` | string |
+| `text` | string |
+| `pos` | integer |
+| `size` | integer |
+| `fields` | list of [PacketField](#packetfield) |
+
+### PacketFile
+
+| Field | Type |
+| --- | --- |
+| `kept` | boolean |
+| `bytes` | integer |
+| `delete_at` | number or null |
+
+### PacketPage
+
+| Field | Type |
+| --- | --- |
+| `items` | list of [PacketSummary](#packetsummary) |
+| `more` | boolean |
+
+### PacketSummary
+
+| Field | Type |
+| --- | --- |
+| `number` | integer |
+| `ts` | number |
+| `source` | string |
+| `destination` | string |
+| `protocol` | string |
+| `length` | integer |
+| `info` | string |
+| `transport` | `tcp`, `udp`, `` |
+| `stream` | integer or null |
+
+### ProtocolCount
+
+| Field | Type |
+| --- | --- |
+| `depth` | integer |
+| `protocol` | string |
+| `packets` | integer |
+| `bytes` | integer |
+
+### ProtocolDetails
+
+| Field | Type |
+| --- | --- |
+| `available` | boolean |
+| `tree` | list of [ProtocolCount](#protocolcount) |
+| `notes` | list of [ProtocolNote](#protocolnote) |
+
+### ProtocolNote
+
+| Field | Type |
+| --- | --- |
+| `level` | `error`, `warning`, `note` |
+| `protocol` | string |
+| `message` | string |
+| `count` | integer |
+
 ### Scan
 
 | Field | Type |
@@ -519,6 +710,7 @@ The server closes the connection with code 1008 if the token or the options are 
 | Field | Type |
 | --- | --- |
 | `retention_days` | integer (≥ 0.0, ≤ 3650.0) |
+| `packet_hours` | integer (≥ 1.0, ≤ 168.0) |
 
 ### StartChat
 
@@ -532,6 +724,7 @@ The server closes the connection with code 1008 if the token or the options are 
 | Field | Type |
 | --- | --- |
 | `mode` | `demo` |
+| `keep_packets` | boolean |
 
 ### StartInvestigation
 
@@ -546,6 +739,7 @@ The server closes the connection with code 1008 if the token or the options are 
 | --- | --- |
 | `mode` | `live` |
 | `interface` | string (length ≤ 200) |
+| `keep_packets` | boolean |
 
 ### StartReport
 
@@ -558,3 +752,13 @@ The server closes the connection with code 1008 if the token or the options are 
 | Field | Type |
 | --- | --- |
 | `agent` | `triage` |
+
+### System
+
+| Field | Type |
+| --- | --- |
+| `version` | string |
+| `tshark` | string |
+| `wireshark` | boolean |
+| `capture` | boolean |
+| `capture_problem` | string |

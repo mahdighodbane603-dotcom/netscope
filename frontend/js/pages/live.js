@@ -3,7 +3,7 @@
 import {
   barPanel, connectionTable, deviceTable, dnsTable, head, panel, setEmpty, updateAlerts, updateDevices, whyEmpty,
 } from "../components.js";
-import { h, icon, setText } from "../dom.js";
+import { h, icon } from "../dom.js";
 import * as format from "../format.js";
 
 const CHECKS = [
@@ -87,7 +87,7 @@ function recordPage(app, title, text, createTable, extra) {
       }
       if (reason || state.session_id === session) return;
       session = state.session_id;
-      table = createTable(session, app.tableOptions);
+      table = createTable(session, app.tableOptions, state);
       holder.replaceChildren(table.element);
     },
     refresh: () => table?.load(),
@@ -95,7 +95,8 @@ function recordPage(app, title, text, createTable, extra) {
 }
 
 export const connections = (app) =>
-  recordPage(app, "Connections", "Who talked to whom. Repeated connections to the same service are added together.", connectionTable);
+  recordPage(app, "Connections", "Who talked to whom. Repeated connections to the same service are added together.",
+    (session, options, state) => connectionTable(session, { ...options, packets: state.packets_kept }));
 
 export function dns(app) {
   const clients = barPanel("Who asks most", h("span", { class: "muted" }, "Lookups per device"));
@@ -119,5 +120,3 @@ export function dns(app) {
   };
   return recordPage(app, "DNS", "Every name a device looks up says something about what it is doing.", dnsTable, extra);
 }
-
-export { setText };

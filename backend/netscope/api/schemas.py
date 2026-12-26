@@ -20,13 +20,20 @@ class Request(BaseModel):
 # -- requests ------------------------------------------------------------------
 
 
+Keep = Annotated[
+    bool, Field(description="Save the packets for inspection. They are deleted automatically.")
+]
+
+
 class StartDemo(Request):
     mode: Literal["demo"]
+    keep_packets: Keep = False
 
 
 class StartLive(Request):
     mode: Literal["live"]
     interface: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    keep_packets: Keep = False
 
 
 StartSession = Annotated[StartDemo | StartLive, Field(discriminator="mode")]
@@ -48,6 +55,13 @@ class Settings(Request):
     retention_days: int = Field(
         ge=0, le=3650, description="Delete sessions older than this many days. 0 keeps them."
     )
+    packet_hours: int = Field(
+        24, ge=1, le=168, description="Delete saved packets after this many hours."
+    )
+
+
+class OpenWireshark(Request):
+    filter: Annotated[str, StringConstraints(max_length=500)] = ""
 
 
 class StartTriage(Request):
@@ -110,6 +124,87 @@ class Session(BaseModel):
     connections: int
     dns_records: int
     alerts: int
+
+
+class PacketFile(BaseModel):
+    """Saved packets of a session, if the user asked for them."""
+
+    kept: bool
+    bytes: int
+    delete_at: float | None
+
+
+class PacketSummary(BaseModel):
+    number: int
+    ts: float
+    source: str
+    destination: str
+    protocol: str
+    length: int
+    info: str
+    transport: Literal["tcp", "udp", ""]
+    stream: int | None = Field(description="Number of the conversation, for following it")
+
+
+class PacketPage(BaseModel):
+    items: list[PacketSummary]
+    more: bool
+
+
+class PacketField(BaseModel):
+    name: str
+    text: str
+    pos: int
+    size: int
+    fields: list[PacketField]
+
+
+class PacketDetails(BaseModel):
+    number: int
+    layers: list[PacketField]
+    bytes: str = Field(description="Captured bytes as hexadecimal digits")
+
+
+class ConversationPart(BaseModel):
+    side: Literal[0, 1]
+    text: str
+
+
+class Conversation(BaseModel):
+    client: str
+    server: str
+    parts: list[ConversationPart]
+    cut: bool = Field(description="Only the beginning is shown")
+
+
+class ProtocolCount(BaseModel):
+    depth: int
+    protocol: str
+    packets: int
+    bytes: int
+
+
+class ProtocolNote(BaseModel):
+    level: Literal["error", "warning", "note"]
+    protocol: str
+    message: str
+    count: int
+
+
+class ProtocolDetails(BaseModel):
+    available: bool
+    tree: list[ProtocolCount]
+    notes: list[ProtocolNote]
+
+
+class System(BaseModel):
+    """What this computer offers beyond the basics."""
+
+    version: str
+    tshark: str = Field(description="Version of TShark, or empty")
+    wireshark: bool = Field(description="The Wireshark window can be opened")
+    capture: bool = Field(description="Live capture is possible")
+    capture_problem: str
 
 
 class Connection(BaseModel):

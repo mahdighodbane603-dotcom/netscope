@@ -2,10 +2,11 @@
 
 import { request } from "../api.js";
 import {
-  MODES, connectionTable, deviceTable, dnsTable, empty, head, loading, panel, setEmpty, updateAlerts, updateDevices,
+  MODES, connectionTable, deviceTable, dnsTable, empty, head, loading, packetsLink, panel, setEmpty, updateAlerts, updateDevices,
 } from "../components.js";
 import { h, reconcile, setText } from "../dom.js";
 import * as format from "../format.js";
+import { protocolPanels } from "./packets.js";
 
 const COLUMNS = ["Session", "Recorded", "Traffic", "Devices", "Alerts", "Actions"];
 const numeric = (index) => (index === 3 || index === 4 ? "number" : index === 5 ? "actions" : null);
@@ -68,8 +69,8 @@ export function storedSession(app, id) {
   async function load() {
     const query = { privacy: app.privacy };
     const base = `/sessions/${id}`;
-    const [session, alertList, deviceList] = await Promise.all([
-      request("GET", base, { query }), request("GET", `${base}/alerts`, { query }), request("GET", `${base}/devices`, { query }),
+    const [session, alertList, deviceList, file] = await Promise.all([
+      request("GET", base, { query }), request("GET", `${base}/alerts`, { query }), request("GET", `${base}/devices`, { query }), request("GET", `${base}/packet-file`),
     ]);
     const list = h("div", { class: "alerts" });
     const showAlerts = () => updateAlerts(list, alertList, async (number, reviewed) => {
@@ -85,12 +86,13 @@ export function storedSession(app, id) {
       : "No traffic was recorded.";
     element.replaceChildren(
       head(session.source, `${MODES[session.mode]}, ${session.status}. ${traffic}${session.error ? ` ${session.error}` : ""}`,
-        back, h("button", { class: "button danger", type: "button", onclick: () => app.deleteSession(id, () => { location.hash = "#/history"; }) }, "Delete")),
+        back, file.kept && h("a", { class: "button", href: packetsLink(id) }, "Inspect packets"), h("button", { class: "button danger", type: "button", onclick: () => app.deleteSession(id, () => { location.hash = "#/history"; }) }, "Delete")),
       h("h2", {}, format.plural(session.alerts, "alert")),
       session.alerts ? list : h("section", { class: "panel" }, empty({ title: "Nothing unusual was found", text: session.packets ? "None of the rules matched this traffic." : "A scan checks for new devices only." })),
       panel(format.plural(session.devices, "device"), session.devices ? table.element : empty({ title: "No local devices", text: "The traffic contained no addresses of a private network." })),
-      session.packets > 0 && panel("Connections", connectionTable(id, app.tableOptions).element),
-      session.packets > 0 && panel("DNS", dnsTable(id, app.tableOptions).element));
+      session.packets > 0 && panel("Connections", connectionTable(id, { ...app.tableOptions, packets: file.kept }).element),
+      session.packets > 0 && panel("DNS", dnsTable(id, app.tableOptions).element),
+      protocolPanels(app, id).element);
   }
   load().catch((error) => element.replaceChildren(head("Session not available", error.message, back)));
   return { element, update() {} };

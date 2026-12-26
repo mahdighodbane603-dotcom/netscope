@@ -9,16 +9,18 @@ import { assistant } from "./pages/assistant.js";
 import { history, storedSession } from "./pages/history.js";
 import { alerts, connections, devices, dns } from "./pages/live.js";
 import { overview } from "./pages/overview.js";
+import { packets } from "./pages/packets.js";
 import { settings } from "./pages/settings.js";
 import { locked, start } from "./pages/start.js";
 
-/** name: [label, view(app, id)]. An id can follow the name, as in #/history/7. */
+/** name: [label, view(app, id, extra)], for addresses like #/packets/7/dns. */
 const PAGES = {
   overview: ["Overview", overview],
   alerts: ["Alerts", alerts],
   devices: ["Devices", devices],
   connections: ["Connections", connections],
   dns: ["DNS", dns],
+  packets: ["Packets", packets],
   assistant: ["Assistant", assistant],
   history: ["History", (app, id) => (/^\d+$/.test(id) ? storedSession(app, Number(id)) : history(app))],
   settings: ["Settings", settings],
@@ -26,7 +28,7 @@ const PAGES = {
 };
 const MENU = {
   Monitor: ["overview", "alerts", "devices", "connections", "dns"],
-  Investigate: ["assistant", "history"],
+  Investigate: ["packets", "assistant", "history"],
   "Set up": ["settings"],
 };
 const REFRESH_EVERY = 5000;
@@ -34,6 +36,15 @@ const REFRESH_EVERY = 5000;
 const $ = (id) => document.getElementById(id);
 const main = $("main");
 const dialog = $("dialog");
+
+/** Addresses can be typed by hand, so a stray % must not break the page. */
+function decode(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return "";
+  }
+}
 
 class App {
   state = null;
@@ -90,16 +101,16 @@ class App {
 
   redraw() {
     if (!this.state) return;
-    const [, page = "overview", id = ""] = location.hash.split("/");
+    const [, page = "overview", id = "", extra = ""] = location.hash.split("/");
     let name = page in PAGES ? page : "overview";
     // Without a session there is nothing to summarise, so the guide takes its place.
     if (name === "overview" && this.state.mode === "idle") name = "start";
-    const wanted = `${name}/${id}/${this.privacy}`;
+    const wanted = `${name}/${id}/${extra}/${this.privacy}`;
     if (wanted !== this.#shown) {
       const first = !this.#shown;
       this.#shown = wanted;
       const [label, view] = PAGES[name];
-      this.#view = view(this, decodeURIComponent(id));
+      this.#view = view(this, decode(id), decode(extra));
       main.replaceChildren(this.#lost, this.#problem, this.#view.element);
       window.scrollTo(0, 0);
       document.title = `${label} | NetScope`;
@@ -116,7 +127,7 @@ class App {
   #buildFrame() {
     this.themeButton = h("button", { type: "button", onclick: () => this.setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") });
     this.maskButton = h("button", {
-      type: "button", "aria-pressed": this.privacy, title: "Hide addresses and names, for screenshots and recordings", onclick: () => this.#switchPrivacy(),
+      type: "button", "aria-pressed": this.privacy, title: "Hide addresses and names, for screenshots and recordings", onclick: () => this.switchPrivacy(),
     }, icon("mask"), h("span", {}, "Privacy mask"));
     $("rail-tools").append(this.maskButton, this.themeButton);
     this.#showTheme();
@@ -192,7 +203,7 @@ class App {
     this.#showTheme();
   }
 
-  #switchPrivacy() {
+  switchPrivacy() {
     this.privacy = !this.privacy;
     localStorage.setItem("netscope-privacy", this.privacy ? "on" : "off");
     this.maskButton.setAttribute("aria-pressed", this.privacy);
@@ -202,6 +213,21 @@ class App {
     this.#shown = "";
     this.state = null;
     this.live.setOptions(this.#options);
+  }
+
+  /** What this computer offers: Wireshark, live capture. Asked once. */
+  system(refresh = false) {
+    if (refresh || !this.systemInfo) {
+      this.systemInfo = request("GET", "/system", { query: { refresh } });
+      this.systemInfo.catch(() => { this.systemInfo = null; });
+    }
+    return this.systemInfo;
+  }
+
+  /** Builds the current page again. */
+  reload() {
+    this.#shown = "";
+    this.redraw();
   }
 
   setWindow(seconds) {
@@ -234,6 +260,7 @@ class App {
   }
 
   showDialog(title, ...content) {
+    dialog.classList.remove("wide");
     dialog.replaceChildren(
       h("header", {}, h("h2", { id: "dialog-title" }, title),
         h("button", { class: "button icon", type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close"))),
@@ -263,10 +290,10 @@ class App {
     if ((await this.#mayReplace()) && (await this.act("POST", "/sessions", { json: body }))) this.#showResult();
   }
 
-  async openFile(file) {
+  async openFile(file, keepPackets = false) {
     if (!file || !(await this.#mayReplace())) return;
     this.toast(`Opening ${file.name}…`);
-    if (await this.act("POST", "/sessions/pcap", { query: { name: file.name }, body: file })) {
+    if (await this.act("POST", "/sessions/pcap", { query: { name: file.name, keep_packets: keepPackets }, body: file })) {
       $("toast").hidden = true;
       this.#showResult();
     }

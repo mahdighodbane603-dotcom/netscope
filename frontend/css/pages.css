@@ -25,6 +25,52 @@
 .choice dt { color: var(--muted); }
 .choice .button { align-self: flex-start; margin-top: auto; }
 
+.option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 9px; align-items: center; font-size: 14px; }
+.option input { width: 18px; height: 18px; accent-color: var(--accent); }
+.option small { grid-column: 2; color: var(--muted); font-size: 13px; }
+
+/* Packets -------------------------------------------------------------------- */
+.mono { font-family: var(--mono); font-size: 14px; }
+.filter { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.filter label { font-weight: 500; }
+.filter input { flex: 1 1 320px; min-width: 0; }
+.filter input[aria-invalid] { border-color: var(--critical); }
+.problem { margin-top: 8px; color: var(--critical-text); overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.chips button { min-height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--sunken); color: var(--ink); font-size: 14px; }
+.chips button:hover { border-color: var(--axis); }
+.inspector { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); align-items: start; }
+.list { max-height: 620px; overflow: auto; }
+.packets { font-variant-numeric: tabular-nums; }
+.packets thead th { position: sticky; top: 0; background: var(--surface); padding-bottom: 8px; }
+.packets tbody tr { cursor: pointer; }
+.packets td { padding-top: 5px; padding-bottom: 5px; }
+.packets td:nth-child(-n+6) { white-space: nowrap; }
+.packets .info { min-width: 260px; max-width: 0; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.packets tr[aria-current] { background: var(--accent-wash); }
+.detail { display: grid; gap: 14px; align-content: start; }
+.detail h3 { font-size: 14px; margin-bottom: 6px; }
+.layers { font-size: 14px; max-height: 420px; overflow: auto; }
+.layers summary, .leaf { display: list-item; width: 100%; min-height: 26px; padding: 3px 6px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.leaf { display: block; padding-left: 20px; }
+.layers > details > summary { font-weight: 600; background: var(--sunken); margin-bottom: 2px; }
+.layers details details, .layers details > .leaf { margin-left: 16px; width: calc(100% - 16px); }
+.layers summary:hover, .leaf:hover, .leaf:focus-visible { background: var(--accent-wash); }
+.bytes { font: 13px/1.6 var(--mono); max-height: 300px; overflow: auto; }
+.bytes > div { display: grid; grid-template-columns: 5ch 50ch auto; gap: 12px; white-space: pre; width: max-content; }
+.bytes .offset { color: var(--muted); }
+.bytes .on { background: var(--signal); color: #231a02; }
+.legend .side0 { background: var(--series-1); }
+.legend .side1 { background: var(--series-2); }
+.talk { max-height: 60vh; overflow: auto; margin: 12px 0; display: grid; gap: 6px; }
+.talk pre { margin: 0; padding: 8px 12px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken); border-left: 3px solid var(--series-1); }
+.talk .side1 { border-color: var(--series-2); }
+.layers-table .track { height: 4px; margin-top: 4px; border-radius: 2px; background: var(--grid); }
+.layers-table i { display: block; height: 100%; min-width: 2px; border-radius: 2px; background: var(--series-1); }
+@media (min-width: 1500px) {
+  .inspector { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+}
+
 /* Settings ------------------------------------------------------------------- */
 .settings { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); align-items: start; }
 .settings p { max-width: 68ch; }
@@ -63,3 +109,4 @@
   .ranking li { grid-template-columns: 20px minmax(0, 1fr); }
   .ranking li > :nth-child(n) { grid-column: 2; }
 }
+.detail { scroll-margin-top: 70px; }

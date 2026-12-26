@@ -20,9 +20,11 @@ from netscope.agents import AgentBusyError, AgentService, SetupError
 from netscope.api import routes, socket
 from netscope.api.security import LOCAL_HOSTS, RESPONSE_HEADERS
 from netscope.db import Database, Repository
+from netscope.packets import CaptureStore
 from netscope.redact import Redactor
 from netscope.session import SessionBusyError, SessionManager
 from netscope.sources import live
+from netscope.wireshark import FilterError, Wireshark, WiresharkError
 
 log = logging.getLogger(__name__)
 
@@ -46,13 +48,14 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        cleaner = asyncio.create_task(_clean_regularly(repository))
+        cleaner = asyncio.create_task(_clean_regularly(repository, app.state.captures))
         yield
         cleaner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cleaner
         await run_in_threadpool(app.state.agents.close)
         await run_in_threadpool(app.state.manager.stop)
+        app.state.wireshark.close()
         database.close()
 
     app = FastAPI(
@@ -67,7 +70,9 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
     app.state.token = token
     app.state.data_dir = data_dir
     app.state.repository = repository
-    app.state.manager = SessionManager(repository)
+    app.state.captures = CaptureStore(data_dir / "captures")
+    app.state.wireshark = Wireshark()
+    app.state.manager = SessionManager(repository, app.state.captures, app.state.wireshark)
     app.state.redactor = Redactor()
     app.state.upload = asyncio.Lock()
     app.state.agents = AgentService(repository, database_path, app.state.redactor, env_file)
@@ -85,8 +90,10 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
     @app.exception_handler(SessionBusyError)
     @app.exception_handler(AgentBusyError)
     @app.exception_handler(SetupError)
+    @app.exception_handler(WiresharkError)
     async def explain(_: Request, error: Exception) -> JSONResponse:
-        return JSONResponse({"detail": str(error)}, status_code=409)
+        status = 422 if isinstance(error, FilterError) else 409
+        return JSONResponse({"detail": str(error)}, status_code=status)
 
     app.include_router(routes.router)
     app.include_router(socket.router)
@@ -94,10 +101,10 @@ def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> Fas
     return app
 
 
-async def _clean_regularly(repository: Repository) -> None:
+async def _clean_regularly(repository: Repository, captures: CaptureStore) -> None:
     while True:
         try:
-            await run_in_threadpool(repository.delete_old_data)
+            await run_in_threadpool(routes.clean_up, repository, captures)
         except Exception:
             log.exception("Could not delete old data")
         await asyncio.sleep(_CLEANUP_EVERY)

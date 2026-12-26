@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Iterator
@@ -15,10 +16,12 @@ from netscope.analyzer import Analyzer
 from netscope.db import Repository
 from netscope.models import RawFrame
 from netscope.netutil import is_local
+from netscope.packets import CaptureStore, PacketWriter
 from netscope.recorder import REAL_MODES, Recorder
 from netscope.sources import live
 from netscope.sources.demo import CYCLE, DemoNetwork
 from netscope.sources.pcap import PcapError, read_pcap
+from netscope.wireshark import Wireshark, WiresharkError
 
 log = logging.getLogger(__name__)
 
@@ -40,12 +43,13 @@ class Session:
         label: str,
         analyzer: Analyzer,
         source: Source | None = None,
-        cleanup: Callable[[], None] | None = None,
+        cleanup: Callable[[Session], None] | None = None,
     ) -> None:
         self.id = 0
         self.mode, self.label = mode, label
         self.analyzer = analyzer
         self.recorder: Recorder | None = None
+        self.packets: PacketWriter | None = None  # only if the user wants to keep packets
         self.lock = Lock()
         self.status = "running" if source else "ready"
         self.error = ""
@@ -81,6 +85,8 @@ class Session:
                 with self.lock:
                     for frame in batch:
                         self.analyzer.feed(frame)
+                if self.packets:
+                    self._keep(batch)
                 if self._stop.is_set():
                     break
                 if self.recorder:
@@ -93,20 +99,34 @@ class Session:
             self.status = "error"
             self.error = "Something went wrong while analysing. See the terminal for details."
         finally:
+            if self.packets:
+                self.packets.close()
             self.save()
             if self._cleanup:
-                self._cleanup()
+                self._cleanup(self)
+
+    def _keep(self, batch: list[RawFrame]) -> None:
+        try:
+            self.packets.write(batch)
+        except OSError:  # a full disk must not stop the analysis
+            log.exception("Could not save packets")
+            self.packets.full = True
+            with contextlib.suppress(OSError):
+                self.packets.close()
 
 
 class SessionManager:
-    def __init__(self, repository: Repository) -> None:
+    def __init__(
+        self, repository: Repository, captures: CaptureStore, wireshark: Wireshark
+    ) -> None:
         self._repository = repository
+        self._captures, self._wireshark = captures, wireshark
         self._lock = Lock()  # serialises switching between sessions
         self.session: Session | None = None
 
     # -- starting and stopping ---------------------------------------------------
 
-    def start_demo(self, history: int = CYCLE) -> int:
+    def start_demo(self, history: int = CYCLE, keep_packets: bool = False) -> int:
         def source(session: Session) -> Batches:
             start = int(time.time()) - history
             seconds = DemoNetwork(start).seconds()
@@ -117,10 +137,12 @@ class SessionManager:
                     return
                 yield frames
 
-        return self._switch(lambda: Session("demo", "Synthetic home network", Analyzer(), source))
+        return self._switch(
+            lambda: Session("demo", "Synthetic home network", Analyzer(), source), keep_packets
+        )
 
-    def start_pcap(self, path: Path, name: str) -> int:
-        """Takes ownership of `path`: it is deleted once it has been read."""
+    def start_pcap(self, path: Path, name: str, keep_packets: bool = False) -> int:
+        """Takes ownership of `path`: it is kept or deleted once it has been read."""
 
         def source(session: Session) -> Batches:
             frames = read_pcap(path)
@@ -128,12 +150,16 @@ class SessionManager:
                 yield batch
                 time.sleep(0)  # let the dashboard read progress in between
 
-        def cleanup() -> None:
+        def cleanup(session: Session) -> None:
+            if session.status == "finished":
+                self._save_protocols(session.id, path)
+            if keep_packets and session.status != "error":
+                self._captures.adopt(session.id, path)
             path.unlink(missing_ok=True)
 
         return self._switch(lambda: Session("pcap", name, Analyzer(keep_all=True), source, cleanup))
 
-    def start_live(self, interface_id: str) -> int:
+    def start_live(self, interface_id: str, keep_packets: bool = False) -> int:
         interface = next((i for i in live.list_interfaces() if i.id == interface_id), None)
         if interface is None:
             raise live.CaptureError("That network interface is not available.")
@@ -143,8 +169,27 @@ class SessionManager:
                 interface.name,
                 self._real_network_analyzer(),
                 lambda session: live.capture(interface_id, session.stopped),
-            )
+            ),
+            keep_packets,
         )
+
+    def _save_protocols(self, session_id: int, path: Path) -> None:
+        """A deeper look with TShark, if it is there. Never a reason to fail."""
+        if self._wireshark.tshark:
+            with contextlib.suppress(WiresharkError):
+                self._repository.save_protocols(session_id, self._wireshark.protocols(path))
+
+    def protocols(self, session_id: int) -> dict | None:
+        """TShark's overview: stored, or made now if the packets were kept."""
+        stored = self._repository.protocols(session_id)
+        path = self._captures.path(session_id)
+        if stored or not path or not self._wireshark.tshark:
+            return stored
+        details = self._wireshark.protocols(path)
+        session = self.session
+        if not (session and session.id == session_id and session.status == "running"):
+            self._repository.save_protocols(session_id, details)
+        return details
 
     def scan_target(self, interface_id: str = "") -> discovery.Target:
         if not interface_id:
@@ -180,7 +225,7 @@ class SessionManager:
             if self.session:
                 self.session.stop()
 
-    def _switch(self, build: Callable[[], Session]) -> int:
+    def _switch(self, build: Callable[[], Session], write_packets: bool = False) -> int:
         with self._lock:
             if self.session:
                 self.session.stop()
@@ -190,6 +235,8 @@ class SessionManager:
                 session.mode, session.label, session.status
             )
             session.recorder = Recorder(self._repository, session.id)
+            if write_packets:
+                session.packets = self._captures.create(session.id)
             self.session = session
             session.start()
             return session.id
@@ -243,6 +290,7 @@ class SessionManager:
             if self.session and self.session.id == session_id:
                 self.session.stop()
                 self.session = None
+        self._captures.delete(session_id)
         return self._repository.delete_session(session_id)
 
     # -- reading -----------------------------------------------------------------
@@ -252,7 +300,11 @@ class SessionManager:
         if session is None:
             return {"mode": "idle", "status": "idle"}
         with session.lock:
-            return build_snapshot(session, window)
+            snapshot = build_snapshot(session, window)
+        packets = session.packets
+        snapshot["packets_kept"] = self._captures.path(session.id) is not None
+        snapshot["packets_full"] = bool(packets and packets.full)
+        return snapshot
 
 
 def build_snapshot(session: Session, window: int) -> dict:

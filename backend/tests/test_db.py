@@ -77,7 +77,7 @@ class TestMigrations:
         new = Database(path)
         assert new.version == len(migrations)
         assert Repository(new).sessions()[1][0]["source"] == "old"
-        assert Repository(new).retention_days() == 30
+        assert Repository(new).settings()["retention_days"] == 30
         new.close()
         Database(path).close()  # opening again changes nothing
 
@@ -241,9 +241,9 @@ class TestRetention:
 
     def test_setting(self, repository):
         age(repository, fill(repository), 5)
-        repository.set_retention_days(0)
+        repository.change_settings({"retention_days": 0})
         assert repository.delete_old_data(NOW) == 0
-        repository.set_retention_days(3)
+        repository.change_settings({"retention_days": 3})
         assert repository.delete_old_data(NOW) == 1
 
     def test_deleted_names_do_not_linger_in_the_files(self, repository, tmp_path):
