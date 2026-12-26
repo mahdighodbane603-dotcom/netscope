@@ -71,13 +71,21 @@ class TimeSeries:
                     target[name] += size
             self._buckets = merged
 
-    def series(self, start: float, end: float, max_points: int = 150) -> dict:
-        """Average rates for [start, end], on a regular grid including idle gaps."""
+    def series(
+        self, start: float, end: float, max_points: int = 150, growing: bool = False
+    ) -> dict:
+        """Average rates for [start, end], on a regular grid including idle gaps.
+
+        While traffic is still arriving (`growing`), the last grid step is left
+        out until it is complete. Otherwise the line would always end in a dip.
+        """
         span = max(end - start, 1)
         step = self.width
         while span / step > max_points:
             step *= 2
         first, last = int(start) // step, int(end) // step
+        if growing and last > first and (int(end) + 1) % step:
+            last -= 1
         totals = {i: dict.fromkeys(DIRECTIONS, 0) for i in range(first, last + 1)}
         for index, bucket in self._buckets.items():
             target = totals.get(index * self.width // step)

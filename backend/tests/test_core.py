@@ -46,6 +46,13 @@ class TestStats:
         out = s.series(10, 14)
         assert out["download"] == [100, 0, 0, 0, 300]
 
+    def test_incomplete_last_step_is_left_out_while_growing(self):
+        s = TimeSeries()
+        for i in range(995):
+            s.add(i, "download", 100)
+        assert s.series(0, 994, growing=True)["download"][-1] == 100
+        assert s.series(0, 994)["download"][-1] < 100
+
     def test_long_capture_is_merged_without_losing_bytes(self):
         s = TimeSeries(max_buckets=100, keep_all=True)
         for i in range(5000):

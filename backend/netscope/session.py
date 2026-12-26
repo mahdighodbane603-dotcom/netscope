@@ -280,7 +280,11 @@ def build_snapshot(session: Session, window: int) -> dict:
         "first_ts": stats.first_ts,
         "last_ts": stats.last_ts,
         "rate": rate,
-        "series": stats.series.series(start, end) if stats.packets else None,
+        "series": stats.series.series(
+            start, end, growing=session.mode != "pcap" and session.status == "running"
+        )
+        if stats.packets
+        else None,
         "protocols": [
             {"protocol": name, "bytes": size} for name, size in stats.protocols.most_common()
         ],

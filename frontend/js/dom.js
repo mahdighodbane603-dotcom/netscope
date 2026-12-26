@@ -1,0 +1,68 @@
+// Tiny helpers for building the page.
+//
+// Host names and DNS names come from the network, so an attacker can choose
+// them. Text only ever enters the page as text nodes; innerHTML is never used.
+
+const SVG = "http://www.w3.org/2000/svg";
+
+function build(element, attributes, children) {
+  for (const [name, value] of Object.entries(attributes ?? {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false));
+  return element;
+}
+
+export const h = (tag, attributes, ...children) => build(document.createElement(tag), attributes, children);
+export const s = (tag, attributes, ...children) => build(document.createElementNS(SVG, tag), attributes, children);
+
+/** Changes text only when needed, so selections survive the updates. */
+export function setText(element, text) {
+  if (element.textContent !== String(text)) element.textContent = text;
+}
+
+/**
+ * Makes the children of `parent` match `items`, reusing the element of every
+ * key. Open details, focus and hover survive the update that arrives each second.
+ */
+export function reconcile(parent, items, keyOf, create, update) {
+  const existing = new Map([...parent.children].map((child) => [child.dataset.key, child]));
+  let position = parent.firstElementChild;
+  for (const item of items) {
+    const key = String(keyOf(item));
+    let element = existing.get(key);
+    if (element) existing.delete(key);
+    else {
+      element = create(item);
+      element.dataset.key = key;
+    }
+    update(element, item);
+    if (element === position) position = position.nextElementSibling;
+    else parent.insertBefore(element, position);
+  }
+  for (const leftover of existing.values()) leftover.remove();
+}
+
+const ICONS = {
+  overview: "M3 13h4l3-8 4 14 3-6h4",
+  alerts: "M12 3 2.5 20h19zM12 10v4M12 17v.1",
+  devices: "M3 5h13v9H3zM7 18h5M18 9h3v10h-5v-3",
+  connections: "M7 7h12l-3-3M17 17H5l3 3",
+  dns: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5",
+  history: "M12 7v5l3 2M4 12a8 8 0 1 0 2.5-5.8L4 8M4 4v4h4",
+  plus: "M12 5v14M5 12h14",
+  stop: "M7 7h10v10H7z",
+  moon: "M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10z",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19",
+  mask: "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM4 20 20 4",
+  play: "M7 5v14l11-7z",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6",
+  antenna: "M12 12v9M8.5 15.5a5 5 0 1 1 7 0M5.5 18.5a9 9 0 1 1 13 0",
+  radar: "M12 12 18 6M12 3a9 9 0 1 0 9 9M12 7.5a4.5 4.5 0 1 0 4.5 4.5",
+  close: "M6 6l12 12M18 6 6 18",
+};
+
+export const icon = (name) =>
+  s("svg", { class: "icon", viewBox: "0 0 24 24", "aria-hidden": "true" }, s("path", { d: ICONS[name] }));

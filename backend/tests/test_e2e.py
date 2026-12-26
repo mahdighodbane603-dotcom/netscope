@@ -1,0 +1,184 @@
+"""Drives the dashboard in the installed Chrome or Edge: `pytest -m e2e`."""
+
+import re
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+
+pytestmark = pytest.mark.e2e
+
+VIEWS = ("overview", "alerts", "devices", "connections", "dns", "history")
+
+
+def wait_for_port(port):
+    for _ in range(100):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.1)
+    pytest.fail("The server did not start")
+
+
+@pytest.fixture(scope="module")
+def link(tmp_path_factory):
+    """Starts the real program, exactly as a user would, with demo traffic."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    command = [
+        sys.executable, "-m", "netscope", "--demo", "--no-browser", "--port", str(port),
+        "--data-dir", str(tmp_path_factory.mktemp("data")),
+    ]  # fmt: skip
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    try:
+        for line in process.stdout:
+            if match := re.search(r"http://\S+", line):
+                wait_for_port(port)
+                yield match[0]
+                break
+    finally:
+        process.terminate()
+        process.wait(10)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    from playwright.sync_api import Error, sync_playwright
+
+    with sync_playwright() as p:
+        for channel in ("chrome", "msedge"):
+            try:
+                browser = p.chromium.launch(channel=channel)
+                break
+            except Error:
+                continue
+        else:
+            pytest.skip("Neither Chrome nor Edge is installed")
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def page(browser, link):
+    context = browser.new_context(viewport={"width": 1366, "height": 900})
+    page = context.new_page()
+    page.problems = []
+    page.on("pageerror", lambda e: page.problems.append(str(e)))
+    # Ad blockers and antivirus programs inject scripts of their own; ignore those.
+    own = link.split("#")[0]
+    page.on(
+        "console",
+        lambda m: (
+            m.type == "error" and m.location["url"].startswith(own) and page.problems.append(m.text)
+        ),
+    )
+    page.goto(link)
+    page.wait_for_selector(".alert, .mini a", timeout=20_000)
+    yield page
+    assert page.problems == []
+    context.close()
+
+
+def open_view(page, name):
+    page.evaluate("name => location.hash = `#/${name}`", name)
+    page.wait_for_selector(f'nav a[data-page="{name}"][aria-current]')
+
+
+def test_token_leaves_the_address_bar(page):
+    assert "token" not in page.url
+
+
+def test_without_the_link_the_dashboard_stays_locked(browser, link):
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto(link.split("#")[0])
+    page.get_by_role("heading", name="Open NetScope with its start link").wait_for()
+    page.goto(link.split("#")[0] + "#token=wrong")
+    page.reload()
+    page.get_by_role("heading", name="Open NetScope with its start link").wait_for()
+    context.close()
+
+
+@pytest.mark.parametrize("width", [360, 768, 1366])
+def test_every_view_fits_the_screen(page, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    for name in VIEWS:
+        open_view(page, name)
+        page.wait_for_timeout(400)
+        overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        assert overflow <= 0, f"{name} is {overflow}px too wide at {width}px"
+
+
+def test_bandwidth_chart_is_drawn_and_readable(page):
+    open_view(page, "overview")
+    # Three lines, one filled area, and a grid with labelled steps.
+    assert page.locator(".chart svg > path").count() == 4
+    assert page.locator(".chart svg > line").count() == 5
+    assert "bit/s" in page.locator(".chart svg").text_content()
+    assert page.locator(".chart .marker").count() >= 5
+    page.locator(".chart").focus()
+    page.keyboard.press("ArrowLeft")
+    assert "Download" in page.locator(".tip").inner_text()
+
+
+def test_alert_details_stay_open_while_data_arrives(page):
+    open_view(page, "alerts")
+    alert = page.locator(".alert.critical").first
+    alert.locator("summary").click()
+    page.wait_for_timeout(2500)
+    assert alert.get_by_text("Harmless explanations").is_visible()
+    alert.get_by_role("button", name="Mark as reviewed").click()
+    alert.get_by_role("button", name="Reviewed", exact=True).wait_for()
+
+
+def test_rename_device(page):
+    open_view(page, "devices")
+    page.get_by_role("button", name="Rename family-nas").click()
+    page.get_by_role("textbox", name=re.compile("family-nas")).fill("<b>Backup box</b>")
+    page.get_by_role("button", name="Save name").click()
+    page.get_by_text("<b>Backup box</b>").first.wait_for()  # shown as text, not as markup
+
+
+def test_connection_search_reads_the_database(page):
+    open_view(page, "connections")
+    page.locator("tbody tr").first.wait_for(timeout=10_000)
+    page.get_by_role("searchbox").fill("SMB")
+    page.locator("tbody tr", has_not_text="SMB").first.wait_for(state="detached")
+    assert page.locator("tbody tr").count() >= 1
+
+
+def test_privacy_mask_hides_everything(page):
+    for name in VIEWS:
+        open_view(page, name)
+        if page.get_by_role("button", name="Privacy mask").get_attribute("aria-pressed") != "true":
+            page.get_by_role("button", name="Privacy mask").click()
+        page.wait_for_timeout(1500)
+        text = page.inner_text("body")
+        assert len(text) > 200
+        assert not re.search(r"\d+\.\d+\.\d+\.\d+|([0-9a-f]{2}:){5}|\.example|alex-", text), name
+
+
+def test_dark_mode_is_remembered(page):
+    before = page.evaluate("document.documentElement.dataset.theme")
+    page.get_by_role("button", name=re.compile("Use (dark|light) colours")).click()
+    page.reload()
+    assert page.evaluate("document.documentElement.dataset.theme") != before
+
+
+def test_stored_session_and_new_pcap_session(page, tmp_path):
+    from netscope.__main__ import _export_demo
+
+    _export_demo(tmp_path / "sample.pcap")
+    page.get_by_role("button", name="New session").click()
+    page.locator("#pcap-file").set_input_files(tmp_path / "sample.pcap")
+    page.get_by_text("PCAP file · finished").wait_for(timeout=30_000)
+    page.get_by_role("heading", name="1 critical alert to review").wait_for()
+    open_view(page, "history")
+    page.get_by_role("link", name="Synthetic home network").first.click()
+    page.get_by_role("heading", name=re.compile(r"^\d+ alerts$")).wait_for()
+    assert page.locator(".alert").count() >= 5
+    page.get_by_role("searchbox", name="Search name or client").fill("data-relay")
+    page.locator('td[data-label="Name"]', has_text="data-relay.example").first.wait_for()

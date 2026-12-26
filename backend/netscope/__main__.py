@@ -73,7 +73,15 @@ def _serve(args: argparse.Namespace) -> int:
     print("Press Ctrl+C to stop.", flush=True)
     if not args.no_browser:
         threading.Timer(1, webbrowser.open, [link]).start()
-    uvicorn.run(app, host=HOST, port=args.port, log_level="warning", ws_max_size=4096)
+    uvicorn.run(
+        app,
+        host=HOST,
+        port=args.port,
+        log_level="warning",
+        ws_max_size=4096,
+        # The default loop on Windows prints tracebacks when a browser tab closes.
+        loop="asyncio:SelectorEventLoop",
+    )
     return 0
 
 

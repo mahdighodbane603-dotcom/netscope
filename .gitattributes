@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.png binary
 *.pcap binary
+*.cmd text eol=crlf
+*.sh text eol=lf
