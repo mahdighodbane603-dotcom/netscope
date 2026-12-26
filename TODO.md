@@ -5,11 +5,8 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
 
 ## Open
 
-- [ ] **Linux and macOS.** WSL cannot run on the development computer: it has no distribution, and the
-      virtualization it needs is switched off, which takes administrator rights and a restart to change.
-      Instead, the test workflow runs all tests, the browser tests, `start.sh` and a real capture on Linux and
-      macOS. It has not run yet, because the project is not on GitHub yet.
-- [ ] **Check the Actions tab after the first push.** The test workflow has never run on GitHub.
+- [ ] **macOS, second half.** All tests except those in the browser pass there with Python 3.11. The browser tests
+      and `start.sh` have not run yet: GitHub had no free macOS computer for them. They run with every push.
 - [ ] **Claude as the cloud model.** There is no API key in `.env`. The requests run through Anthropic's real
       library against a pretend server; no answer from Claude itself has been seen.
 - [ ] **Screen readers (manual).** The automatic checks pass, but nobody has tried it with NVDA, Narrator or
@@ -24,6 +21,11 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
 
 ## Done
 
+- [x] **Linux.** [GitHub Actions](https://github.com/mahdighodbane603-dotcom/netscope/actions/runs/52012678825) ran
+      all tests on Ubuntu with Python 3.11 and 3.13, the browser tests, and `start.sh` in demo mode and with a real
+      capture as root. All passed. WSL could not be used: the development computer has no distribution, and
+      virtualization is switched off, which takes administrator rights and a restart to change.
+- [x] **Tests on GitHub.** The same run passed on Windows with both Python versions, browser tests included.
 - [x] **Git identity.** All commits have the author mahdi, also in `LICENSE`. Checked with `git log`.
 - [x] **Scanning a real network.** A scan of the own home network found 6 devices in 5 seconds. They were the same 6
       that an earlier scan had stored, and matched Windows' neighbour table (5 reachable devices and this
