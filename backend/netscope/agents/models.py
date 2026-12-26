@@ -21,6 +21,9 @@ from netscope.agents.lookups import LOOKUPS
 _LOCAL = {"127.0.0.1", "localhost", "::1"}
 _TIMEOUT = 300
 _MAX_TOKENS = 16_000
+# A laptop can need minutes. The token limit stops small models that never finish.
+_LOCAL_TIMEOUT = 600
+_LOCAL_MAX_TOKENS = 2_000
 # Claude models that can hand a declined request to another Claude model.
 _WITH_FALLBACK = re.compile(r"claude-(?:opus-5|fable-5|sonnet-5-[56])")
 
@@ -115,7 +118,9 @@ class OllamaModel:
 
     def __init__(self, name: str, url: str) -> None:
         if not name:
-            raise SetupError("Set OLLAMA_MODEL in .env, for example OLLAMA_MODEL=qwen3:4b.")
+            raise SetupError(
+                "Set OLLAMA_MODEL in .env, for example OLLAMA_MODEL=qwen3:4b-instruct."
+            )
         if urlsplit(url).scheme != "http" or urlsplit(url).hostname not in _LOCAL:
             raise SetupError("OLLAMA_URL must point to this computer, for example 127.0.0.1.")
         if name.endswith("cloud"):
@@ -152,7 +157,11 @@ class OllamaModel:
             "stream": False,
             "think": False,
             # Ollama's default context is small and silently drops the beginning.
-            "options": {"num_ctx": 16_384, "temperature": 0.2},
+            "options": {
+                "num_ctx": 16_384,
+                "num_predict": _LOCAL_MAX_TOKENS,
+                "temperature": 0.2,
+            },
         }
         if tools:
             body["tools"] = [
@@ -168,7 +177,13 @@ class OllamaModel:
             ]
         if schema:
             body["format"] = schema
-        message = self._call("/api/chat", body, _TIMEOUT)["message"]
+        answer = self._call("/api/chat", body, _LOCAL_TIMEOUT)
+        if answer.get("done_reason") == "length":
+            raise ModelError(
+                "The local model did not finish its answer. Models that always think out loud "
+                "do this; try qwen3:4b-instruct."
+            )
+        message = answer["message"]
         calls = [
             ToolCall(str(i), call["function"]["name"], call["function"].get("arguments") or {})
             for i, call in enumerate(message.get("tool_calls") or [])

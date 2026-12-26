@@ -64,7 +64,7 @@ Copy `.env.example` to `.env` and choose one. Everything else works the same wit
 | | Local model | Claude |
 | --- | --- | --- |
 | Setting | `NETSCOPE_AI=ollama` | `NETSCOPE_AI=claude` |
-| You need | [Ollama](https://ollama.com) and `ollama pull qwen3:4b` | Your own API key; requests cost money |
+| You need | [Ollama](https://ollama.com) and `ollama pull qwen3:4b-instruct` | Your own API key; requests cost money |
 | Where data goes | Nowhere | To Anthropic, after you have seen and approved each text |
 | Quality | Depends on the model; small ones make mistakes | Better answers |
 

@@ -120,7 +120,7 @@ function setupHelp(status, retry) {
     h("div", { class: "stack" },
       h("p", {}, status.problem || "Everything else in NetScope works without it. To turn it on, copy .env.example to .env in the NetScope folder and choose one:"),
       h("ul", {},
-        h("li", {}, h("strong", {}, "Local model. "), "Install Ollama from ollama.com, run ", h("code", {}, "ollama pull qwen3:4b"), " and set ", h("code", {}, "NETSCOPE_AI=ollama"), ". Nothing leaves this computer."),
+        h("li", {}, h("strong", {}, "Local model. "), "Install Ollama from ollama.com, run ", h("code", {}, "ollama pull qwen3:4b-instruct"), " and set ", h("code", {}, "NETSCOPE_AI=ollama"), ". Nothing leaves this computer."),
         h("li", {}, h("strong", {}, "Claude. "), "Set ", h("code", {}, "NETSCOPE_AI=claude"), " and your own ", h("code", {}, "ANTHROPIC_API_KEY"), ". NetScope shows you every text before it is sent.")),
       h("div", {}, h("button", { class: "button", type: "button", onclick: retry }, "Check again"))),
   ];

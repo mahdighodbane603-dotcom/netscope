@@ -528,6 +528,9 @@ class TestOllama:
         url, _, replies = ollama
         with pytest.raises(SetupError, match="ollama pull other"):
             OllamaModel("other", url).check()
+        replies.append({"done_reason": "length", "message": {"content": "First, I need to"}})
+        with pytest.raises(ModelError, match="did not finish"):
+            OllamaModel("small", url).ask("rules", ["question"], tools=False, schema=None)
         replies.append({"error": "out of memory"})
         with pytest.raises(ModelError, match="out of memory"):
             OllamaModel("small", url).ask("rules", ["question"], tools=False, schema=None)
