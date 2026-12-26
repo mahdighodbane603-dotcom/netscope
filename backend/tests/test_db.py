@@ -146,6 +146,26 @@ class TestMigrations:
         new.close()
         Database(path).close()  # opening again changes nothing
 
+    def test_rules_survive_and_deleted_numbers_stay_unused(self, tmp_path):
+        """A mute made for the deleted rule 7 must not silence a new rule."""
+        path, migrations = tmp_path / "x.db", load_migrations()
+        old = Database(path, {n: sql for n, sql in migrations.items() if n <= 5})
+        with old.transaction() as tx:
+            tx.execute("INSERT INTO rules (id, name, kind, value, severity) "
+                       "VALUES (3, 'Kept', 'port', '22', 'high')")  # fmt: skip
+            tx.execute("INSERT INTO mutes (key, title, created_at) "
+                       "VALUES ('rule:7:02:00:00:00:00:01', 'Gone', 1)")  # fmt: skip
+        old.close()
+        new = Database(path)
+        assert new.query("SELECT id, name, value FROM rules") == [
+            {"id": 3, "name": "Kept", "value": "22"}
+        ]
+        with new.transaction() as tx:
+            added = tx.execute("INSERT INTO rules (name, kind, value, severity) "
+                               "VALUES ('New', 'port', '23', 'high')").lastrowid  # fmt: skip
+        assert added == 8
+        new.close()
+
     def test_failed_migration_is_undone_completely(self, tmp_path):
         path = tmp_path / "x.db"
         Database(path, {1: "CREATE TABLE a (x);"}).close()

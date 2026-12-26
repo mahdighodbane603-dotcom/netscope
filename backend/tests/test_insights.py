@@ -265,6 +265,8 @@ class TestRules:
         assert client.get("/api/rules").json()[0]["enabled"] is False
         assert client.delete(f"/api/rules/{number}").status_code == 204
         assert client.put(f"/api/rules/{number}", json=body).status_code == 404
+        # Its alerts and mutes must not pass to the next rule.
+        assert client.post("/api/rules", json=body).json()["id"] > number
 
     def test_a_new_rule_works_in_the_running_session(self, client):
         client.post("/api/sessions", json={"mode": "demo"})

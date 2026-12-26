@@ -1,12 +1,14 @@
 """Drives the dashboard in the installed Chrome or Edge: `pytest -m e2e`."""
 
 import contextlib
+import json
 import os
 import re
 import socket
 import subprocess
 import sys
 import time
+import urllib.request
 
 import pytest
 
@@ -46,6 +48,20 @@ def free_port():
     pytest.fail("No free port")
 
 
+def wait_for_story(link):
+    """A slow computer needs a while for the ten minutes that the demo starts with."""
+    address, _, token = link.partition("/#token=")
+    question = urllib.request.Request(
+        f"{address}/api/state", headers={"Authorization": f"Bearer {token}"}
+    )
+    for _ in range(600):
+        with urllib.request.urlopen(question, timeout=10) as answer:
+            if any(a["title"] == "Unusual traffic spike" for a in json.load(answer)["alerts"]):
+                return
+        time.sleep(0.1)
+    pytest.fail("The demo did not get to its last event")
+
+
 def serve(data_dir, *options):
     """Starts the real program, exactly as a user would, and yields its link."""
     port = free_port()
@@ -58,6 +74,8 @@ def serve(data_dir, *options):
         for line in process.stdout:
             if match := re.search(r"http://\S+", line):
                 wait_for_port(port)
+                if "--demo" in options:
+                    wait_for_story(match[0])
                 yield match[0]
                 break
     finally:
