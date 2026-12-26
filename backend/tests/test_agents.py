@@ -223,8 +223,21 @@ class TestLookups:
         assert len(data.run("dns_lookups", {"search": "good"}).rows) == 1
         table = data.run("dns_lookups", {"search": "good"}, widen=True)
         assert [row[0] for row in table.rows] == ["good.example", INJECTION]
-        assert "outside the search: 1 of the names" in table.note
+        assert "Added at the end: 1 of the names" in table.note
         assert INJECTION not in table.note  # recorded names never leave the data block
+
+    def test_failed_names_are_there_without_a_search_too(self, world, data):
+        """Rare names never make it into the most frequent ones."""
+        found = "INSERT INTO dns_records (session_id, client_ip, name, type, first_seen, last_seen,"
+        found += " queries, answers, failures) VALUES (?, ?, ?, 'A', ?, ?, 99, 99, 0)"
+        with world.repository._db.transaction() as tx:
+            for n in range(60):
+                tx.execute(found, (world.session_id, NAS, f"often{n}.example", NOW, NOW))
+        assert INJECTION not in [row[0] for row in data.run("dns_lookups", {}).rows]
+        table = data.run("dns_lookups", {}, widen=True)
+        assert table.rows[-1][0] == INJECTION
+        assert "Added at the end: 1 of the names" in table.note
+        assert INJECTION not in table.note
 
     def test_shares_add_up_per_service(self, data):
         table = data.run("top_traffic", {"group_by": "service"})
@@ -383,6 +396,19 @@ class TestAgents:
         run = world.run(model, "chat", "Which devices are there?")
         assert (run["answer"], run["note"]) == ("Two devices. [1]", "")
         assert "call a lookup" in model.requests[1]["texts"][-1]
+
+    def test_a_local_model_that_only_promises_to_look_gets_the_overview(self, world):
+        promise = Reply("I will now check the data.")
+        model = MockModel(promise, promise, Reply("It has ended. [1]"))
+        run = world.run(model, "chat", "Is this session still running?")
+        assert (run["answer"], run["note"]) == ("It has ended. [1]", "")
+        assert '["State", "ended"]' in model.requests[2]["texts"][-1]
+        # A cloud model is not asked again, because every request costs money.
+        model = MockModel(promise, cloud=True)
+        service, run_id = world.start(model, "chat", "Is it still running?")
+        waiting = wait(world.repository, run_id, "waiting")
+        service.approve(run_id, waiting["steps"][-1]["number"])
+        assert wait(world.repository, run_id, "done")["answer"] == promise.text
 
     def test_only_one_agent_works_at_a_time(self, world):
         service, run_id = world.start(MockModel(cloud=True), "report")

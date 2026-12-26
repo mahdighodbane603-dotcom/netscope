@@ -62,6 +62,12 @@ _NO_DATA_YET = (
     "now and answer from its result. Otherwise say in one sentence what you can help with."
 )
 
+_OVERVIEW = (
+    "This is an overview of the session. If it answers the question, answer now in one or two "
+    "sentences and cite it as [1]. If the question needs more, call another lookup now. If it is "
+    "not about this network, say in one sentence what you can help with."
+)
+
 _CHAT = f"""{_BASE}
 
 Answer the question about the recorded traffic. At the start you have no data. Get it with the \
@@ -160,9 +166,13 @@ def _explore(run: Run, system: str, task: str) -> str:
         if not reply.calls:
             # Small models sometimes skip the lookups. A cloud model is not asked twice,
             # because every request needs an approval and costs money.
-            if run.lookups or request > 1 or run.cloud:
+            if run.lookups or run.cloud:
                 return reply.text
-            turns += [reply, _NO_DATA_YET]
+            if request == 1:
+                turns += [reply, _NO_DATA_YET]
+            else:  # it only promises to look, so NetScope does
+                overview = as_prompt(1, run.lookup("overview", {}))
+                turns += [reply, f"{_OVERVIEW}\n\n{overview}"]
             continue
         results = []
         for call in reply.calls[:4]:

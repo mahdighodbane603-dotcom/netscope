@@ -47,5 +47,7 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
       76 seconds, 226 MB. The second one did not finish within 400 seconds before.
 - [x] **Local model searches too narrowly.** Fixed in the lookups and covered by tests. With the real
       `qwen3:4b-instruct`, the question that failed before now lists all failed names. Other local models were not tried.
+      Also tried with Ollama 0.40.26 from its own installer: questions about traffic, a suspicious device, failed
+      names and an earlier session. The last one failed at first and led to two fixes in the lookups.
 - [x] **Accessibility, automatic part.** axe-core finds nothing on any page, filled and empty, light and dark, on a
       phone and a desktop size.

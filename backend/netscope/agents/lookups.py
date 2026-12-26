@@ -143,9 +143,9 @@ class Lookups:
             checked.search = self._redactor.restore(checked.search)
         lookup = getattr(self, f"_{name}")
         table = lookup(checked)
-        if not (widen and getattr(checked, "search", "").strip()):
+        if not widen:
             return table
-        if not table.rows:
+        if not table.rows and getattr(checked, "search", "").strip():
             checked.search = ""
             table = lookup(checked)
             if table.rows:
@@ -159,7 +159,8 @@ class Lookups:
         return table
 
     def _add_failed_names(self, table: Table, asked: DnsLookups) -> None:
-        """Puts the names that do not exist below a list that leaves them out."""
+        """Puts the names that do not exist below a list that leaves them out, because of
+        its search or because other names were looked up more often."""
         everything = DnsLookups(sort="most_failures", period=asked.period)
         known = {tuple(row) for row in table.rows}
         column = table.columns.index("Name did not exist")
@@ -168,7 +169,7 @@ class Lookups:
         if extra:
             table.rows += extra
             table.note += (
-                f" Added at the end, outside the search: {len(extra)} of the names that did not "
+                f" Added at the end: {len(extra)} of the names that did not "
                 "exist, asked by any device."
             )
 
@@ -193,6 +194,7 @@ class Lookups:
         kind = {"demo": "synthetic demo traffic", "pcap": "capture file"}
         found.rows = [
             ["Kind of session", kind.get(session["mode"], "real network")],
+            ["State", "still recording" if session["ended_at"] is None else "ended"],
             ["First packet", _when(session["first_packet_at"])],
             ["Last packet", _when(session["last_packet_at"])],
             ["Data seen", _size(session["bytes"])],

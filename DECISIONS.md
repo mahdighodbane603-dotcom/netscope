@@ -82,7 +82,8 @@ masked runs of the assistant never contain real names in the first place.
 
 - **An empty search is widened.** Small models search too narrowly and then report that nothing happened. If a
   search chosen by the model finds nothing, it gets the whole table and a note that says so. Failed names are
-  always added to DNS answers.
+  always added to DNS answers. If the model only promises to look something up, NetScope gives it the overview of
+  the session.
 
 ## Wireshark is a guest, not a part
 
