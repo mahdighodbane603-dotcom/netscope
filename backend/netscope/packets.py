@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
+from netscope.files import give_to_user, private_folder
 from netscope.models import ETHERNET, RawFrame
 
 log = logging.getLogger(__name__)
@@ -79,12 +80,6 @@ class PacketWriter:
         self._file.close()
 
 
-def give_to_user(path: Path) -> None:
-    """With `sudo netscope`, the file must belong to the user who runs TShark."""
-    if "SUDO_UID" in os.environ and getattr(os, "geteuid", lambda: 1)() == 0:
-        os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", -1)))
-
-
 class CaptureStore:
     def __init__(self, folder: Path) -> None:
         self._folder = folder
@@ -97,12 +92,12 @@ class CaptureStore:
         return None
 
     def create(self, session_id: int) -> PacketWriter:
-        self._folder.mkdir(parents=True, exist_ok=True)
+        private_folder(self._folder)
         return PacketWriter(self._folder / f"{session_id}.pcap")
 
     def adopt(self, session_id: int, upload: Path) -> Path:
         """Keeps an uploaded file, in its own format, instead of deleting it."""
-        self._folder.mkdir(parents=True, exist_ok=True)
+        private_folder(self._folder)
         with upload.open("rb") as file:
             suffix = ".pcapng" if file.read(4) == b"\x0a\x0d\x0d\x0a" else ".pcap"
         path = self._folder / f"{session_id}{suffix}"

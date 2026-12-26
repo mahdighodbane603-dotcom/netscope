@@ -27,6 +27,8 @@ from functools import cached_property
 from pathlib import Path
 from threading import BoundedSemaphore, Lock, Timer
 
+from netscope.files import give_to_user
+
 TIMEOUT = 60
 MAX_OUTPUT = 20 * 1024 * 1024
 MAX_FILTER = 500
@@ -88,6 +90,7 @@ class Wireshark:
         self._running: set[subprocess.Popen] = set()
         self._lock = Lock()
         self._config = tempfile.TemporaryDirectory(prefix="netscope-tshark-")
+        give_to_user(Path(self._config.name))
 
     @cached_property
     def tshark(self) -> Path | None:

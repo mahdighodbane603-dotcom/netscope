@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 import time
 
 import pytest
@@ -64,6 +65,18 @@ def age(repository, session_id, days):
             "WHERE id = ?",
             (moment, moment, session_id),
         )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows rights are inherited")
+def test_other_users_cannot_read_the_data(tmp_path):
+    folder = tmp_path / "data"
+    database = Database(folder / "x.db")
+    Repository(database).create_session("live", "private", "running")
+    assert folder.stat().st_mode & 0o077 == 0
+    files = list(folder.iterdir())
+    assert len(files) == 3  # the database, its log and the index of the log
+    assert all(file.stat().st_mode & 0o077 == 0 for file in files)
+    database.close()
 
 
 def test_a_flood_of_addresses_cannot_fill_the_disk(tmp_path):

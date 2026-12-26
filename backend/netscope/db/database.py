@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 
+from netscope.files import private_file, private_folder
+
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
@@ -34,7 +36,8 @@ class Database:
     """One shared connection. A lock keeps threads from mixing transactions."""
 
     def __init__(self, path: Path, migrations: dict[int, str] | None = None) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(path.parent)
+        private_file(path)  # SQLite gives its extra files the same rights
         self._lock = RLock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
