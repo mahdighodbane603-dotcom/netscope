@@ -1,0 +1,22 @@
+# Project-local toolchain and environment
+.tools/
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+dist/
+
+# Anything that could contain real network data stays out of git
+data/
+*.pcap
+*.pcapng
+*.cap
+*.db
+*.log
+.env
+.claude/
+
+# The synthetic sample is the only capture allowed in
+!samples/demo.pcap
