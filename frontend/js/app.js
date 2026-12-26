@@ -1,6 +1,7 @@
 // Connects the pieces: routing, live updates, the top bar and user actions.
 
 import { LiveUpdates, readToken, request } from "./api.js";
+import { assistant } from "./assistant.js";
 import { h, icon, setText } from "./dom.js";
 import * as views from "./views.js";
 
@@ -10,9 +11,10 @@ const PAGES = {
   devices: ["Devices", views.devices],
   connections: ["Connections", views.connections],
   dns: ["DNS", views.dns],
+  assistant: ["Assistant", assistant],
   history: ["History", views.history],
 };
-const NEEDS_SESSION = new Set(["overview", "alerts", "devices", "connections", "dns"]);
+const NEEDS_SESSION = new Set(["overview", "alerts", "devices", "connections", "dns", "assistant"]);
 const REFRESH_EVERY = 5000;
 
 const $ = (id) => document.getElementById(id);

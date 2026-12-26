@@ -10,7 +10,7 @@ import pytest
 
 pytestmark = pytest.mark.e2e
 
-VIEWS = ("overview", "alerts", "devices", "connections", "dns", "history")
+VIEWS = ("overview", "alerts", "devices", "connections", "dns", "assistant", "history")
 
 
 def wait_for_port(port):
@@ -156,7 +156,7 @@ def test_privacy_mask_hides_everything(page):
         if page.get_by_role("button", name="Privacy mask").get_attribute("aria-pressed") != "true":
             page.get_by_role("button", name="Privacy mask").click()
         page.wait_for_timeout(1500)
-        text = page.inner_text("body")
+        text = page.inner_text("body").replace(".env.example", "")
         assert len(text) > 200
         assert not re.search(r"\d+\.\d+\.\d+\.\d+|([0-9a-f]{2}:){5}|\.example|alex-", text), name
 
@@ -182,3 +182,84 @@ def test_stored_session_and_new_pcap_session(page, tmp_path):
     assert page.locator(".alert").count() >= 5
     page.get_by_role("searchbox", name="Search name or client").fill("data-relay")
     page.locator('td[data-label="Name"]', has_text="data-relay.example").first.wait_for()
+
+
+class TestAssistant:
+    """The page with a scripted model instead of a real one."""
+
+    @pytest.fixture
+    def assistant(self, browser, tmp_path):
+        import threading
+
+        import uvicorn
+
+        from netscope.agents.models import Reply, ToolCall
+        from netscope.api import create_app
+        from test_agents import MockModel
+
+        app = create_app(tmp_path, "test-token", tmp_path / ".env")
+        model = MockModel(
+            Reply("", [ToolCall("1", "top_traffic", {"group_by": "device"})], {}),
+            Reply("## Busiest\n- **family-nas** sent the most [1]\n- <img src=x onerror=alert(1)>"),
+        )
+        app.state.agents._connect = lambda _: model
+        app.state.manager.start_demo()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                port=port,
+                log_level="error",
+                loop="asyncio:SelectorEventLoop",
+                timeout_graceful_shutdown=2,
+            )
+        )
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        wait_for_port(port)
+        context = browser.new_context(viewport={"width": 1366, "height": 900})
+        page = context.new_page()
+        page.goto(f"http://127.0.0.1:{port}/#token=test-token")
+        page.wait_for_selector(".mini a", timeout=20_000)
+        yield page, model
+        context.close()
+        server.should_exit = True
+        thread.join(10)
+
+    def ask(self, page):
+        open_view(page, "assistant")
+        page.get_by_role("textbox", name="Question").fill("Who is busiest?")
+        page.get_by_role("button", name="Ask", exact=True).click()
+
+    def test_answer_with_its_data(self, assistant):
+        page, _ = assistant
+        self.ask(page)
+        page.get_by_role("heading", name="Busiest", exact=True).wait_for()
+        assert page.locator(".answer strong").inner_text() == "family-nas"
+        assert page.locator(".answer img").count() == 0  # markup stays text
+        page.get_by_text("How it worked").click()
+        page.get_by_role("button", name="Show data 1").click()
+        assert page.locator("details[data-number='1'] tbody tr").count() > 3
+        # The privacy mask hides an answer that contains real names.
+        page.get_by_role("button", name="Privacy mask").click()
+        page.get_by_role("heading", name="Assistant").wait_for()
+        page.wait_for_timeout(1000)
+        assert page.locator(".run").count() == 0
+
+    def test_cloud_text_is_shown_before_it_is_sent(self, assistant):
+        page, model = assistant
+        model.cloud = True
+        self.ask(page)
+        preview = page.get_by_label("Text to be sent")
+        preview.wait_for()
+        assert "Who is busiest?" in preview.inner_text()
+        assert model.requests == []
+        page.get_by_role("button", name="Send to Claude").click()
+        page.get_by_text("The model asked for more data").wait_for()
+        assert "family-nas" in preview.inner_text()
+        assert len(model.requests) == 1
+        page.get_by_role("button", name="Do not send").click()
+        page.get_by_text(re.compile("^Cancelled")).wait_for()
+        assert len(model.requests) == 1

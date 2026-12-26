@@ -51,6 +51,7 @@ const ICONS = {
   devices: "M3 5h13v9H3zM7 18h5M18 9h3v10h-5v-3",
   connections: "M7 7h12l-3-3M17 17H5l3 3",
   dns: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5",
+  assistant: "M4 5h16v11H11l-5 4v-4H4zM8.5 10.5v.1M12 10.5v.1M15.5 10.5v.1",
   history: "M12 7v5l3 2M4 12a8 8 0 1 0 2.5-5.8L4 8M4 4v4h4",
   plus: "M12 5v14M5 12h14",
   stop: "M7 7h10v10H7z",
