@@ -2,9 +2,9 @@
 
 import { request } from "../api.js";
 import {
-  MODES, connectionTable, deviceTable, dnsTable, empty, head, loading, packetsLink, panel, setEmpty, updateAlerts, updateDevices,
+  MODES, alertActions, connectionTable, deviceTable, dnsTable, empty, head, healthPanel, loading, packetsLink, panel, setEmpty, updateAlerts, updateDevices,
 } from "../components.js";
-import { h, reconcile, setText } from "../dom.js";
+import { h, icon, reconcile, setText } from "../dom.js";
 import * as format from "../format.js";
 import { protocolPanels } from "./packets.js";
 
@@ -56,7 +56,7 @@ export function history(app) {
 
   return {
     element: h("div", { class: "stack" },
-      head("History", "Earlier sessions, stored on this computer only.", h("a", { class: "button", href: "#/settings" }, "How long data is kept")),
+      head("History", "Earlier sessions, stored on this computer only.", h("a", { class: "button", href: "#/compare" }, "Compare two sessions"), h("a", { class: "button", href: "#/settings" }, "How long data is kept")),
       h("section", { class: "panel" }, waiting, none, table, more)),
     update() {},
     refresh: load,
@@ -69,24 +69,29 @@ export function storedSession(app, id) {
   async function load() {
     const query = { privacy: app.privacy };
     const base = `/sessions/${id}`;
-    const [session, alertList, deviceList, file] = await Promise.all([
-      request("GET", base, { query }), request("GET", `${base}/alerts`, { query }), request("GET", `${base}/devices`, { query }), request("GET", `${base}/packet-file`),
+    const [session, alertList, deviceList, health, file] = await Promise.all([
+      request("GET", base, { query }), request("GET", `${base}/alerts`, { query }), request("GET", `${base}/devices`, { query }), request("GET", `${base}/health`, { query }), request("GET", `${base}/packet-file`),
     ]);
     const list = h("div", { class: "alerts" });
-    const showAlerts = () => updateAlerts(list, alertList, async (number, reviewed) => {
-      if (!(await app.review(id, number, reviewed))) return;
-      alertList.find((a) => a.number === number).reviewed = reviewed;
-      showAlerts();
-    });
-    showAlerts();
+    const score = healthPanel();
+    const refresh = async () => {
+      const [latest, judged] = await Promise.all([request("GET", `${base}/alerts`, { query }), request("GET", `${base}/health`, { query })]);
+      updateAlerts(list, latest, alertActions(app, id, refresh));
+      score.update(judged);
+    };
+    updateAlerts(list, alertList, alertActions(app, id, refresh));
+    score.update(health);
     const table = deviceTable();
-    updateDevices(table.body, deviceList, { lastSeen: format.date });
+    updateDevices(table.body, deviceList, { lastSeen: format.date, link: (d) => `#/device/${id}/${d.mac}` });
     const traffic = session.packets
       ? `${format.date(session.first_packet_at)}, ${format.duration(session.last_packet_at - session.first_packet_at)} of traffic. ${format.bytes(session.bytes)} in ${format.plural(session.packets, "packet")}.`
       : "No traffic was recorded.";
     element.replaceChildren(
       head(session.source, `${MODES[session.mode]}, ${session.status}. ${traffic}${session.error ? ` ${session.error}` : ""}`,
-        back, file.kept && h("a", { class: "button", href: packetsLink(id) }, "Inspect packets"), h("button", { class: "button danger", type: "button", onclick: () => app.deleteSession(id, () => { location.hash = "#/history"; }) }, "Delete")),
+        back, file.kept && h("a", { class: "button", href: packetsLink(id) }, "Inspect packets"),
+        session.packets > 0 && h("a", { class: "button", href: `#/map/${id}` }, "World map"), session.packets > 0 && h("a", { class: "button", href: `#/encryption/${id}` }, "Encryption"),
+        h("button", { class: "button", type: "button", onclick: () => app.exportSession(id) }, icon("download"), "Export"), h("button", { class: "button danger", type: "button", onclick: () => app.deleteSession(id, () => { location.hash = "#/history"; }) }, "Delete")),
+      score.element,
       h("h2", {}, format.plural(session.alerts, "alert")),
       session.alerts ? list : h("section", { class: "panel" }, empty({ title: "Nothing unusual was found", text: session.packets ? "None of the rules matched this traffic." : "A scan checks for new devices only." })),
       panel(format.plural(session.devices, "device"), session.devices ? table.element : empty({ title: "No local devices", text: "The traffic contained no addresses of a private network." })),

@@ -38,7 +38,7 @@ _LEVEL = {
     "attention": ("Needs attention", colors.HexColor("#b4480c")),
     "risk": ("At risk", colors.HexColor("#a3161f")),
 }  # fmt: skip
-_WIDTH = A4[0] - 36 * mm
+_WIDTH = A4[0] - 36 * mm - 12  # ReportLab frames keep 6 points free on each side
 _ALERTS, _ROWS = 25, 30
 
 

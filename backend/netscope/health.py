@@ -42,12 +42,13 @@ def assess(
 
     counted = [a for a in alerts if not (a["reviewed"] or a["muted"])]
     for severity, (each, most) in _ALERTS.items():
-        number = sum(a["severity"] == severity for a in counted)
-        if number:
+        titles = [a["title"] for a in counted if a["severity"] == severity]
+        if number := len(titles):
+            more = f", and {number - 3} more" if number > 3 else ""
             lose(
                 min(number * each, most),
                 f"{number} open {_WORDS[severity]}{'s' if number > 1 else ''}",
-                "Review them. Alerts you marked as reviewed or muted no longer count.",
+                "; ".join(titles[:3]) + more,
                 "alerts",
             )
     if not any(a["severity"] in _ALERTS for a in counted):

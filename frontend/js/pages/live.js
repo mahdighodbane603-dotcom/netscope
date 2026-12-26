@@ -1,7 +1,7 @@
 // Alerts, devices, connections and DNS of the current session.
 
 import {
-  barPanel, connectionTable, deviceTable, dnsTable, head, panel, setEmpty, updateAlerts, updateDevices, whyEmpty,
+  alertActions, barPanel, connectionTable, deviceTable, dnsTable, head, panel, setEmpty, updateAlerts, updateDevices, whyEmpty,
 } from "../components.js";
 import { h, icon } from "../dom.js";
 import * as format from "../format.js";
@@ -12,24 +12,27 @@ const CHECKS = [
   ["Suspicious DNS", "long random-looking names, or many names that do not exist"],
   ["Traffic spike", "far more traffic than in the last minutes"],
   ["New device", "a device that was never seen before"],
+  ["Unusual behaviour", "a device does something it never did in earlier captures"],
+  ["Your own rules", "whatever you add on the Alert rules page"],
 ];
 
 export function alerts(app) {
   const list = h("div", { class: "alerts" });
   const none = h("section", { class: "panel" });
   const filter = h("select", { id: "alert-filter", "aria-label": "Show", onchange: () => app.redraw() },
-    h("option", { value: "all" }, "All alerts"), h("option", { value: "open" }, "Not reviewed yet"));
+    h("option", { value: "all" }, "All alerts"), h("option", { value: "open" }, "Not reviewed yet"), h("option", { value: "muted" }, "Muted"));
+  const matches = { all: () => true, open: (a) => !a.reviewed && !a.muted, muted: (a) => a.muted };
   const checks = h("details", { class: "fold panel" }, h("summary", {}, "What NetScope checks"),
     h("table", { class: "data" }, h("tbody", {}, CHECKS.map(([name, text]) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, text))))));
   return {
-    element: h("div", { class: "stack" }, head("Alerts", "Open an alert to see what was measured, why it matters and what could explain it.", filter), none, list, checks),
+    element: h("div", { class: "stack" }, head("Alerts", "Open an alert to see what was measured, why it matters and what could explain it.", filter, h("a", { class: "button", href: "#/rules" }, "Alert rules")), none, list, checks),
     update(state) {
       const all = state.alerts ?? [];
-      const shown = all.filter((a) => filter.value === "all" || !a.reviewed);
+      const shown = all.filter(matches[filter.value]);
       filter.hidden = !all.length;
-      updateAlerts(list, shown, (number, reviewed) => app.review(state.session_id, number, reviewed));
+      updateAlerts(list, shown, alertActions(app, state.session_id));
       setEmpty(none, shown.length ? null : all.length
-        ? { title: "Everything is reviewed", text: `${format.plural(all.length, "alert")} in this session, none of them open.`, actions: [["Show all alerts", () => { filter.value = "all"; app.redraw(); }]] }
+        ? { title: filter.value === "open" ? "Everything is reviewed" : "Nothing is muted", text: `${format.plural(all.length, "alert")} in this session, none of them ${filter.value}.`, actions: [["Show all alerts", () => { filter.value = "all"; app.redraw(); }]] }
         : whyEmpty(state, { title: "No alerts so far", text: "Every packet was checked against the rules below, and none matched." }));
       if (app.focusAlert) {
         const target = list.querySelector(`#alert-${app.focusAlert}`);
@@ -49,7 +52,7 @@ export function devices(app) {
   const none = h("div");
   const scan = h("button", { class: "button", type: "button", onclick: () => app.scan() }, icon("radar"), "Find devices");
   return {
-    element: h("div", {}, head("Devices", "Everything seen on the local network. Name the devices you know, so strangers stand out.", scan),
+    element: h("div", {}, head("Devices", "Everything seen on the local network. Name or trust the devices you know, so strangers stand out.", scan),
       h("section", { class: "panel" }, none, table.element)),
     update(state) {
       const found = state.devices ?? [];
@@ -63,6 +66,8 @@ export function devices(app) {
       updateDevices(table.body, found, {
         lastSeen: state.mode === "pcap" ? format.clock : format.ago,
         onRename: app.privacy ? null : (d) => app.rename(d),
+        onTrust: (d) => app.trust(d, !d.trusted),
+        link: (d) => `#/device/${state.session_id}/${d.mac}`,
       });
     },
   };

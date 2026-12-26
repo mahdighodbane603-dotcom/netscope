@@ -119,7 +119,7 @@ def _invent(end: int) -> tuple[list[dict], list[dict]]:
     services = [
         {"mac": host.mac, "service": service}
         for host, (_, _, names) in _HABITS.items()
-        for service in names
+        for service in (*names, "DHCP")
     ]
     return rows, services
 

@@ -11,9 +11,14 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 VIEWS = (
-    "overview", "alerts", "devices", "connections", "dns", "packets", "assistant", "history",
-    "settings", "start",
+    "overview", "alerts", "devices", "connections", "map", "dns", "encryption", "packets",
+    "assistant", "history", "compare", "rules", "settings", "start",
 )  # fmt: skip
+TITLES = {
+    "start": "New session", "dns": "DNS", "map": "World map", "rules": "Alert rules",
+    "compare": "Compare sessions",
+}  # fmt: skip
+LAPTOP = "device//8c:c6:81:00:00:11"
 
 
 def wait_for_port(port):
@@ -120,7 +125,10 @@ def empty_page(browser, empty_link):
 
 def open_view(page, name):
     page.evaluate("name => location.hash = `#/${name}`", name)
-    label = {"start": "New session", "dns": "DNS"}.get(name, name.capitalize())
+    if name.startswith("device/"):
+        page.locator(".facts dd").first.wait_for()
+        return
+    label = TITLES.get(name, name.capitalize())
     page.wait_for_function("title => document.title.startsWith(title)", arg=label)
 
 
@@ -142,7 +150,7 @@ def test_without_the_link_the_dashboard_stays_locked(browser, link):
 @pytest.mark.parametrize("width", [320, 360, 768, 900, 1366, 1920, 2560, 3840])
 def test_every_view_fits_and_uses_the_screen(page, width):
     page.set_viewport_size({"width": width, "height": 900})
-    for name in VIEWS:
+    for name in (*VIEWS, LAPTOP):
         open_view(page, name)
         page.wait_for_timeout(250)
         overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
@@ -171,7 +179,7 @@ def test_accessibility_rules(browser, request, theme, width, filled):
         page.set_viewport_size({"width": width, "height": 900})
         page.wait_for_selector("main h1")
         # Without a session the guide takes the place of the overview.
-        for name in VIEWS if filled else VIEWS[1:]:
+        for name in (*VIEWS, LAPTOP) if filled else VIEWS[1:]:
             open_view(page, name)
             page.wait_for_timeout(300)
             if name == "alerts" and filled:
@@ -183,7 +191,10 @@ def test_accessibility_rules(browser, request, theme, width, filled):
 
 def test_empty_pages_explain_themselves(empty_page):
     page = empty_page
-    for name in ("alerts", "devices", "connections", "dns", "packets", "assistant", "history"):
+    for name in (
+        "alerts", "devices", "connections", "map", "dns", "encryption", "packets", "assistant",
+        "history", "compare",
+    ):  # fmt: skip
         open_view(page, name)
         reason = page.locator(".empty")
         reason.first.wait_for()
@@ -327,6 +338,14 @@ def test_stored_session_and_new_pcap_session(page, tmp_path):
     assert page.locator(".alert").count() >= 5
     page.get_by_role("searchbox", name="Search name or client").fill("data-relay")
     page.locator('td[data-label="Name"]', has_text="data-relay.example").first.wait_for()
+    page.locator(".health").wait_for()
+    open_view(page, "compare")
+    page.get_by_text("invented traffic").wait_for()
+    page.get_by_role("heading", name="Totals").wait_for()
+    assert page.locator("tr", has_text="Names looked up").count() == 1
+    page.get_by_label("Earlier").select_option(index=0)
+    page.wait_for_function("() => location.hash.startsWith('#/compare/')")
+    page.locator("td", has_text="same").first.wait_for()
 
 
 def test_look_inside_packets(empty_page, tmp_path, has_tshark):
@@ -359,6 +378,154 @@ def test_look_inside_packets(empty_page, tmp_path, has_tshark):
     page.get_by_role("button", name="Delete packets").click()
     page.get_by_text("were not saved").wait_for()
     page.get_by_role("heading", name="Protocol layers").wait_for()
+
+
+@pytest.fixture(scope="module")
+def own_link(tmp_path_factory):
+    yield from serve(tmp_path_factory.mktemp("own"), "--demo")
+
+
+class TestJudging:
+    """What people decide about alerts and devices, on a server of its own."""
+
+    @pytest.fixture
+    def page(self, browser, own_link):
+        for page in watched(browser, own_link):
+            page.wait_for_selector(".mini a", timeout=20_000)
+            yield page
+
+    def test_score_explains_itself_and_follows_decisions(self, page):
+        score = page.locator(".score strong")
+        before = int(score.inner_text())
+        points = [int(t[1:]) for t in page.locator(".reasons li:not(.fine) b").all_inner_texts()]
+        assert before == 100 - sum(points)
+        page.locator(".reasons a", has_text="critical").click()
+        alert = page.locator(".alert.critical").first
+        alert.locator("summary").click()
+        alert.get_by_role("button", name="False alarm").click()
+        alert.locator(".tag", has_text="False alarm").wait_for()
+        open_view(page, "overview")
+        page.wait_for_function(
+            "n => Number(document.querySelector('.score strong').textContent) === n",
+            arg=before + 30,
+        )
+        open_view(page, "rules")
+        page.get_by_text("Two devices claim").wait_for()
+        page.get_by_role("button", name=re.compile("Report again: Two devices")).click()
+        page.get_by_text("Nothing is muted").wait_for()
+
+    def test_mute_for_a_while(self, page):
+        badge = page.locator('nav a[data-page="alerts"] b')
+        before = int(badge.inner_text())
+        open_view(page, "alerts")
+        alert = page.locator(".alert", has_text="Unusual traffic spike").first
+        alert.locator("summary").click()
+        alert.get_by_role("button", name="Mute").click()
+        page.get_by_label("Every alert of this kind").check()
+        page.get_by_label("1 week").check()
+        page.get_by_role("button", name="Mute", exact=True).click()
+        alert.locator(".tag", has_text="Muted").wait_for()
+        assert int(badge.inner_text()) == before - 1
+        page.get_by_label("Show").select_option("muted")
+        assert page.locator(".alert").count() >= 1
+        open_view(page, "rules")
+        page.get_by_text("Every alert of the kind “Traffic spike”, in the demo").wait_for()
+
+    def test_own_rule_raises_an_alert(self, page):
+        open_view(page, "rules")
+        page.get_by_role("button", name="Add a rule").first.click()
+        page.get_by_label("Name").fill("Laptop <b>surfs</b>")
+        page.get_by_label("Tell me when").select_option("port")
+        page.get_by_label("Port", exact=True).fill("99999")
+        page.get_by_role("button", name="Save rule").click()
+        page.locator("dialog .problem", has_text=re.compile("port", re.I)).wait_for()
+        page.get_by_label("Port", exact=True).fill("443")
+        page.get_by_label("Device").select_option(label="alex-laptop")
+        page.get_by_role("button", name="Save rule").click()
+        page.locator("td", has_text="Contact with port 443").wait_for()
+        open_view(page, "alerts")
+        page.locator(".alert", has_text="Laptop <b>surfs</b>").first.wait_for(timeout=20_000)
+        open_view(page, "rules")
+        page.get_by_role("button", name=re.compile("^Delete Laptop")).click()
+        page.get_by_role("button", name="Delete rule").click()
+        page.get_by_text("No rules of your own yet").wait_for()
+
+    def test_device_profile(self, page):
+        open_view(page, "devices")
+        page.get_by_role("button", name="Trust hallway-thermostat").click()
+        page.locator(".trust.good").wait_for()
+        page.get_by_role("link", name="hallway-thermostat").click()
+        page.get_by_role("heading", name="hallway-thermostat", exact=True).wait_for()
+        assert page.get_by_role("button", name="Trusted").get_attribute("aria-pressed") == "true"
+        page.get_by_text("Invented for the demo").wait_for()
+        assert page.locator(".heat i").count() == 14 * 24
+        assert page.get_by_text(re.compile("^Learned from .* of activity")).is_visible()
+        assert page.locator(".alert", has_text="does something new: SSH").count() == 1
+        assert page.locator("tr", has_text="SSH").locator(".tag.warn").first.is_visible()
+        # The address of this page would give the device away.
+        page.get_by_role("button", name="Privacy mask").click()
+        page.get_by_role("heading", name="Devices").wait_for()
+        assert "18:b4" not in page.url
+
+    def test_notifications_only_when_wanted(self, page):
+        page.add_init_script("""
+            window.told = [];
+            window.Notification = class {
+                static permission = "granted";
+                static requestPermission = async () => "granted";
+                constructor(title, options) { window.told.push([title, options.body]); }
+                close() {}
+            };""")
+        page.reload()
+        open_view(page, "rules")
+        page.get_by_role("button", name="Send a test").click()
+        page.get_by_text("Choose a level first").wait_for()
+        assert page.evaluate("told") == []
+        page.get_by_label("Tell me about").select_option("medium")
+        page.get_by_role("button", name="Send a test").click()
+        assert page.evaluate("told[0][0]") == "Test from NetScope"
+        rule = {"name": "Told", "kind": "port", "value": "443", "device": "", "severity": "high",
+                "from_hour": None, "to_hour": None, "enabled": True}  # fmt: skip
+        page.evaluate(
+            """async (rule) => {
+            const { request } = await import("/js/api.js");
+            await request("POST", "/rules", { json: rule });
+        }""",
+            rule,
+        )
+        page.wait_for_function("() => told.length > 1", timeout=20_000)
+        assert "Told" in page.evaluate("told[1][0]")
+
+
+def test_map_and_encryption(page):
+    open_view(page, "map")
+    page.locator(".land path").first.wait_for(state="attached")
+    assert page.locator(".land path").count() > 150
+    page.get_by_text("The places are invented").wait_for()
+    page.get_by_role("button", name="Brazil").click()
+    page.get_by_role("heading", name="Addresses in Brazil").wait_for()
+    assert page.locator(".dot.on").count() == 1
+    open_view(page, "encryption")
+    page.get_by_text("TLS 1.0, outdated").wait_for()
+    page.get_by_role("searchbox").fill("nasvendor")
+    page.locator("tbody tr", has_not_text="nasvendor").locator("nth=3").wait_for(state="detached")
+    page.locator(".tag.warn", has_text="TLS 1.0").wait_for()
+
+
+def test_exports_are_downloaded(page, tmp_path):
+    for label, name, start in (
+        ("PDF report", "report.pdf", b"%PDF"),
+        ("JSON", "export.json", b"{"),
+        ("CSV, connections", "connections.csv", b"\xef\xbb\xbf"),
+    ):
+        page.get_by_role("button", name="Export").click()
+        with page.expect_download() as download:
+            page.locator(".export", has_text=label).click()
+        path = tmp_path / name
+        download.value.save_as(path)
+        assert download.value.suggested_filename.endswith(name)
+        assert path.read_bytes().startswith(start)
+        page.keyboard.press("Escape")
 
 
 class TestAssistant:

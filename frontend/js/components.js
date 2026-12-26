@@ -90,11 +90,136 @@ export function barPanel(title, ...extra) {
   };
 }
 
-/** Expandable alerts with evidence, reasoning and next steps. */
-export function updateAlerts(container, alerts, onReview) {
-  reconcile(container, alerts, (a) => a.number, (a) => createAlert(a, onReview), (element, a) => {
-    element.className = `alert ${a.severity}${a.reviewed ? " reviewed" : ""}`;
+/** A plain table that explains itself while it is empty. `numbers` are column positions. */
+export function simpleTable(columns, numbers = []) {
+  const body = h("tbody");
+  const none = h("div");
+  const kind = (i) => (numbers.includes(i) ? "number" : columns[i] === "Actions" ? "actions" : null);
+  const table = h("div", { class: "table" }, h("table", { class: "data cards" },
+    h("thead", {}, h("tr", {}, columns.map((c, i) => h("th", { class: kind(i) }, c)))), body));
+  return {
+    element: h("div", {}, table, none),
+    update(rows, reason) {
+      table.hidden = !rows.length;
+      setEmpty(none, rows.length ? null : reason);
+      if (!body.contains(document.activeElement)) { // never pull a control from under the cursor
+        body.replaceChildren(...rows.map((row) => h("tr", {}, row.map((cell, i) => h("td", { "data-label": columns[i], class: kind(i) }, cell)))));
+      }
+    },
+  };
+}
+
+/**
+ * A page about one session: the one in the address, or the current one. `create`
+ * builds the content once, `load` fetches data for it, now and while a session runs.
+ */
+export function dataPage(app, id, { title, text = "", needsPackets = true, load, create }) {
+  const heading = h("h1", { tabindex: -1 }, title);
+  const line = h("p", {}, text);
+  const tools = h("div", { class: "row" });
+  const none = h("section", { class: "panel", hidden: true });
+  const waiting = h("section", { class: "panel" }, loading());
+  const holder = h("div");
+  const fixed = /^\d+$/.test(id) ? Number(id) : 0;
+  let session = 0;
+  let content = null;
+  const page = {
+    tools,
+    title(name, below) {
+      setText(heading, name);
+      setText(line, below);
+      document.title = `${name} | NetScope`;
+    },
+    reload: () => read(),
+  };
+  async function read() {
+    const wanted = session;
+    try {
+      const data = await load(wanted);
+      if (wanted !== session) return;
+      if (!content) {
+        content = create(wanted, page);
+        holder.replaceChildren(content.element);
+      }
+      waiting.hidden = true;
+      setEmpty(none, null);
+      content.update(data);
+    } catch (error) {
+      if (wanted !== session) return;
+      waiting.hidden = true;
+      if (content || error.status === 401) app.fail(error);
+      else setEmpty(none, { title: "This could not be loaded", text: error.message, actions: [["Try again", read]], failed: true });
+    }
+  }
+  return {
+    element: h("div", { class: "stack" }, h("div", { class: "head" }, h("div", {}, heading, line), tools), none, waiting, holder),
+    update(state) {
+      const reason = fixed || (state.packets || (!needsPackets && state.devices?.length)) ? null : whyEmpty(state);
+      holder.hidden = Boolean(reason);
+      if (reason) {
+        setEmpty(none, reason);
+        waiting.hidden = true;
+        return;
+      }
+      if (session === (fixed || state.session_id)) return;
+      session = fixed || state.session_id;
+      content = null;
+      setEmpty(none, null);
+      holder.replaceChildren();
+      waiting.hidden = false;
+      read();
+    },
+    refresh() {
+      if (!content || (fixed && fixed !== app.state?.session_id)) return;
+      read();
+      content.refresh?.();
+    },
+  };
+}
+
+/** What can be done with an alert of a session. `after` runs once something changed. */
+export const alertActions = (app, sessionId, after = () => {}) => ({
+  review: async (a) => { if (await app.judge(sessionId, a.number, { reviewed: !a.reviewed })) after(); },
+  falseAlarm: async (a) => { if (await app.judge(sessionId, a.number, { false_alarm: !a.verdict })) after(); },
+  mute: async (a) => { if (await app.mute(sessionId, a)) after(); },
+});
+
+const LEVEL_WORDS = { good: "Good", fair: "Fair", attention: "Needs attention", risk: "At risk" };
+
+/** The health score with every reason for it. */
+export function healthPanel() {
+  const number = h("strong");
+  const word = h("span");
+  const fill = h("div", { class: "fill" });
+  const score = h("div", { class: "score" }, h("div", {}, number, h("span", { class: "muted" }, " of 100")), word, h("div", { class: "track" }, fill));
+  const reasons = h("ul", { class: "reasons" });
+  const element = h("section", { class: "panel health" }, score, h("div", {}, h("h2", {}, "Network health"), reasons));
+  return {
+    element,
+    update(health) {
+      element.hidden = !health;
+      const key = JSON.stringify(health);
+      if (!health || element.dataset.version === key) return;
+      element.dataset.version = key;
+      element.dataset.level = health.level;
+      setText(number, health.score);
+      setText(word, LEVEL_WORDS[health.level]);
+      fill.style.width = `${health.score}%`;
+      reasons.replaceChildren(
+        ...health.lost.map((x) => h("li", {}, h("b", {}, `−${x.points}`), h("div", {}, h("a", { href: `#/${x.page}` }, x.title), h("small", {}, x.detail)))),
+        ...health.fine.map((x) => h("li", { class: "fine" }, h("b", { "aria-hidden": "true" }, "✓"), h("div", {}, x))));
+    },
+  };
+}
+
+/** Expandable alerts with evidence, reasoning and next steps. `actions` as from `alertActions`. */
+export function updateAlerts(container, alerts, actions) {
+  reconcile(container, alerts, (a) => a.number, (a) => createAlert(a), (element, a) => {
+    element.className = `alert ${a.severity}${a.reviewed || a.muted ? " reviewed" : ""}`;
     setText(element.querySelector("summary h2"), a.title);
+    const tag = element.querySelector("summary .tag");
+    tag.hidden = !a.muted && !a.verdict;
+    setText(tag, a.verdict ? "False alarm" : "Muted");
     setText(element.querySelector("summary p"), a.summary);
     const lasted = a.last_seen - a.first_seen;
     setText(element.querySelector("time"), format.clock(a.first_seen) + (lasted >= 1 ? ` · ${format.duration(lasted)}` : ""));
@@ -104,16 +229,22 @@ export function updateAlerts(container, alerts, onReview) {
         setText(row.children[1], e.observed);
         setText(row.children[2], e.threshold || "–");
       });
-    const button = element.querySelector(".review");
-    button.setAttribute("aria-pressed", a.reviewed);
-    setText(button, a.reviewed ? "Reviewed" : "Mark as reviewed");
+    const [review, falseAlarm, mute] = element.querySelectorAll(".body > .row button");
+    review.setAttribute("aria-pressed", a.reviewed);
+    setText(review, a.reviewed ? "Reviewed" : "Mark as reviewed");
+    falseAlarm.setAttribute("aria-pressed", Boolean(a.verdict));
+    mute.hidden = a.muted;
+    review.onclick = () => actions.review(a);
+    falseAlarm.onclick = () => actions.falseAlarm(a);
+    mute.onclick = () => actions.mute(a);
+    element.querySelector(".body > .row span").hidden = !a.muted;
   });
 }
 
-function createAlert(alert, onReview) {
+function createAlert(alert) {
   const list = (tag, items) => h(tag, {}, items.map((text) => h("li", {}, text)));
   return h("details", { id: `alert-${alert.number}` },
-    h("summary", {}, severityBadge(alert.severity), h("h2"), h("time"), h("p")),
+    h("summary", {}, severityBadge(alert.severity), h("div", { class: "row" }, h("h2"), h("span", { class: "tag", hidden: true })), h("time"), h("p")),
     h("div", { class: "body" },
       h("div", {}, h("h3", {}, "What was measured"),
         h("div", { class: "table" }, h("table", { class: "data" },
@@ -122,10 +253,10 @@ function createAlert(alert, onReview) {
       h("div", {}, h("h3", {}, "Why it matters"), h("p", {}, alert.why),
         h("h3", {}, "Harmless explanations"), list("ul", alert.benign)),
       h("div", {}, h("h3", {}, "What to do"), list("ol", alert.next_steps)),
-      h("div", { class: "row wide" }, h("button", {
-        class: "button review", type: "button",
-        onclick: (event) => onReview(alert.number, event.currentTarget.getAttribute("aria-pressed") !== "true"),
-      }))));
+      h("div", { class: "row wide" }, h("button", { class: "button review", type: "button" }),
+        h("button", { class: "button", type: "button", title: "The same activity is not reported again" }, "False alarm"),
+        h("button", { class: "button", type: "button" }, "Mute…"),
+        h("span", { class: "muted small" }, "Not reported any more. ", h("a", { href: "#/rules" }, "See what is muted")))));
 }
 
 const DEVICE_COLUMNS = ["Device", "IP address", "MAC address", "Traffic", "Last seen"];
@@ -137,30 +268,45 @@ export function deviceTable() {
   return { element, body };
 }
 
-export function updateDevices(body, devices, { lastSeen, onRename }) {
+/** `link(device)` is the address of its page. */
+export function updateDevices(body, devices, { lastSeen, onRename, onTrust, link }) {
   const order = { gateway: 0, "this device": 1 };
   const sorted = [...devices].sort((a, b) => (order[a.role] ?? 2) - (order[b.role] ?? 2) || b.bytes_sent + b.bytes_received - a.bytes_sent - a.bytes_received);
   reconcile(body, sorted, (d) => d.mac,
     () => h("tr", {},
-      h("td", { "data-label": DEVICE_COLUMNS[0] }, h("div", {}, h("strong"), h("small"))),
+      h("td", { "data-label": DEVICE_COLUMNS[0] }, h("div", { class: "device" }, h("strong", {}, h("a")), h("small"))),
       h("td", { "data-label": DEVICE_COLUMNS[1] }),
       h("td", { "data-label": DEVICE_COLUMNS[2] }, h("div", {}, h("code"), h("small"))),
       h("td", { "data-label": DEVICE_COLUMNS[3], class: "number" }),
       h("td", { "data-label": DEVICE_COLUMNS[4] })),
     (row, d) => {
       const [name, ip, mac, traffic, seen] = row.children;
-      setText(name.querySelector("strong"), deviceName(d));
+      setText(name.querySelector("a"), deviceName(d));
+      name.querySelector("a").href = link(d);
       const role = d.role && d.role[0].toUpperCase() + d.role.slice(1);
       setText(name.querySelector("small"), [role, d.label && d.hostname].filter(Boolean).join(" · "));
       let button = name.querySelector("button");
       if (onRename && !button) {
         button = h("button", { class: "link", type: "button" }, "Rename");
-        name.querySelector("strong").after(" ", button);
+        name.querySelector("strong").after(button);
       }
       if (button) {
         button.hidden = !onRename;
         button.onclick = () => onRename(d);
         button.setAttribute("aria-label", `Rename ${deviceName(d)}`);
+      }
+      let trust = name.querySelector(".trust");
+      if (!trust) {
+        trust = h(onTrust ? "button" : "span", onTrust ? { type: "button" } : {});
+        name.querySelector("small").before(trust);
+      }
+      trust.className = `trust tag${d.trusted ? " good" : ""}`;
+      trust.hidden = !onTrust && !d.trusted;
+      setText(trust, d.trusted ? "Trusted" : "Trust");
+      if (onTrust) {
+        trust.setAttribute("aria-pressed", d.trusted);
+        trust.setAttribute("aria-label", `Trust ${deviceName(d)}`);
+        trust.onclick = () => onTrust(d);
       }
       setText(ip, d.ips.join(", ") || "none yet");
       setText(mac.querySelector("code"), d.mac);
@@ -265,12 +411,12 @@ export const packetsLink = (sessionId, filter = "") => `#/packets/${sessionId}/$
 /** With `packets`, every row leads to its saved packets. */
 export const connectionTable = (sessionId, { packets = false, ...options }) => recordTable({
   path: `/sessions/${sessionId}/connections`,
-  searchLabel: "Search address, service or port",
+  searchLabel: "Search address, name, service or port",
   nothing: { title: "No connections were recorded", text: "Only traffic with IP addresses is listed here." },
   sorts: { bytes: "Most data", packets: "Most packets", recent: "Most recent" },
   columns: [
     { label: "From", value: (c) => c.client_ip },
-    { label: "To", value: (c) => c.server_ip },
+    { label: "To", value: (c) => (c.server_name ? h("div", {}, c.server_ip, h("small", {}, c.server_name)) : c.server_ip) },
     { label: "Service", value: (c) => c.service },
     { label: "Port", value: (c) => (c.server_port ? `${c.server_port}/${c.transport}` : c.transport) },
     { label: "Sent", number: true, value: (c) => format.bytes(c.bytes_sent) },

@@ -19,7 +19,7 @@ export function readToken() {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-export async function request(method, path, { query, json, body } = {}) {
+export async function request(method, path, { query, json, body, file = false } = {}) {
   const url = new URL(`/api${path}`, location.origin);
   for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
   const headers = { Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY)}` };
@@ -30,9 +30,10 @@ export async function request(method, path, { query, json, body } = {}) {
   } catch {
     throw new ApiError("NetScope is not responding. Is it still running?", 0);
   }
-  if (response.ok) return response.status === 204 ? null : response.json();
+  if (response.ok) return response.status === 204 ? null : file ? response.blob() : response.json();
   const problem = await response.json().catch(() => null);
-  const detail = problem?.detail;
+  // Checks of the input answer with a list of remarks.
+  const detail = Array.isArray(problem?.detail) ? problem.detail.map((x) => x.msg.replace(/^Value error, /, "")).join(" ") : problem?.detail;
   throw new ApiError(typeof detail === "string" ? detail : "That did not work.", response.status);
 }
 

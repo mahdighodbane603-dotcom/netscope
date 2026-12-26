@@ -41,23 +41,24 @@ export class BandwidthChart {
   #alerts = [];
   #hover = null;
 
-  constructor({ onAlert }) {
+  constructor({ onAlert = () => {}, series = SERIES } = {}) {
     this.onAlert = onAlert;
+    this.series = series;
     this.plot = h("div", { class: "chart", role: "img", tabindex: "0" });
     this.tip = h("div", { class: "tip", hidden: true });
     this.rows = h("tbody");
     this.details = h("details", { class: "as-table", ontoggle: () => this.#table() },
       h("summary", {}, "Show as table"),
       h("div", { class: "table" }, h("table", { class: "data" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Time"), SERIES.map((x) => h("th", { class: "number" }, x.label)))),
+        h("thead", {}, h("tr", {}, h("th", {}, "Time"), this.series.map((x) => h("th", { class: "number" }, x.label)))),
         this.rows)));
     this.legend = h("div", { class: "legend" },
-      SERIES.map((x) => {
+      this.series.map((x) => {
         const key = h("i");
         key.style.background = x.color;
         return h("span", {}, key, x.label);
       }),
-      h("span", {}, h("i", { class: "mark" }), "Alert"));
+      series === SERIES && h("span", {}, h("i", { class: "mark" }), "Alert"));
     this.element = h("div", {}, this.plot, this.details);
     this.plot.addEventListener("pointermove", (event) => {
       this.#hover = event.clientX - this.plot.getBoundingClientRect().left;
@@ -91,7 +92,7 @@ export class BandwidthChart {
     this.height = this.plot.clientHeight;
     if (!this.width || !this.#data) return;
     const { times } = this.#data;
-    this.scale = niceScale(Math.max(...SERIES.flatMap((x) => this.#data[x.key])));
+    this.scale = niceScale(Math.max(...this.series.flatMap((x) => this.#data[x.key])));
 
     const grid = [0, 1, 2, 3, 4].map((i) => {
       const y = this.#y(i * this.scale.step);
@@ -109,11 +110,11 @@ export class BandwidthChart {
       return s("text", { x, y: this.height - 5, "text-anchor": anchor }, long ? format.date(time) : format.clock(time));
     });
 
-    const lines = SERIES.map((x) => {
+    const lines = this.series.map((x) => {
       const points = times.map((time, i) => `${this.#x(time).toFixed(1)},${this.#y(this.#data[x.key][i]).toFixed(1)}`);
       const base = this.#y(0);
       return [
-        x.key === "download" && s("path", { d: `M${this.#x(times[0])},${base}L${points.join("L")}L${this.#x(times.at(-1))},${base}Z`, fill: x.color, "fill-opacity": 0.1 }),
+        x === this.series[0] && s("path", { d: `M${this.#x(times[0])},${base}L${points.join("L")}L${this.#x(times.at(-1))},${base}Z`, fill: x.color, "fill-opacity": 0.1 }),
         s("path", { d: `M${points.join("L")}`, fill: "none", stroke: x.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }),
       ];
     });
@@ -129,7 +130,7 @@ export class BandwidthChart {
     });
 
     this.cursor = s("g");
-    const latest = SERIES.map((x) => `${x.label} ${format.rate(this.#data[x.key].at(-1))}`).join(", ");
+    const latest = this.series.map((x) => `${x.label} ${format.rate(this.#data[x.key].at(-1))}`).join(", ");
     this.plot.setAttribute("aria-label", `Bandwidth over time. Latest: ${latest}. Use the arrow keys to read values.`);
     this.plot.replaceChildren(s("svg", { "aria-hidden": "true" }, grid, axis, lines, markers, this.cursor), this.tip);
     this.#pointer();
@@ -143,11 +144,11 @@ export class BandwidthChart {
     const x = this.#x(times[index]);
     this.cursor.replaceChildren(
       s("line", { x1: x, x2: x, y1: MARGIN.top, y2: this.height - MARGIN.bottom, stroke: "var(--axis)" }),
-      ...SERIES.map((v) => s("circle", { cx: x, cy: this.#y(this.#data[v.key][index]), r: 4, fill: v.color, stroke: "var(--surface)", "stroke-width": 2 })));
+      ...this.series.map((v) => s("circle", { cx: x, cy: this.#y(this.#data[v.key][index]), r: 4, fill: v.color, stroke: "var(--surface)", "stroke-width": 2 })));
     const nearby = this.#alerts.filter((a) => Math.abs(this.#x(a.first_seen) - x) < 10).slice(0, 3);
     this.tip.replaceChildren(
       h("strong", {}, format.clock(times[index])),
-      h("table", {}, h("tbody", {}, SERIES.map((v) => h("tr", {}, h("td", {}, v.label), h("td", {}, format.rate(this.#data[v.key][index])))))),
+      h("table", {}, h("tbody", {}, this.series.map((v) => h("tr", {}, h("td", {}, v.label), h("td", {}, format.rate(this.#data[v.key][index])))))),
       ...nearby.map((a) => h("div", {}, `Alert: ${a.title}`)));
     this.tip.hidden = false;
     const room = this.width - x > this.tip.offsetWidth + 20;
@@ -174,7 +175,52 @@ export class BandwidthChart {
     if (!this.details.open || !this.#data) return;
     const { times } = this.#data;
     this.rows.replaceChildren(...times.map((time, i) =>
-      h("tr", {}, h("td", {}, format.clock(time)), SERIES.map((x) => h("td", { class: "number" }, format.rate(this.#data[x.key][i]))))).reverse());
+      h("tr", {}, h("td", {}, format.clock(time)), this.series.map((x) => h("td", { class: "number" }, format.rate(this.#data[x.key][i]))))).reverse());
+  }
+}
+
+/** Traffic per hour of the last two weeks: a row for each day, a column for each hour. */
+export class ActivityMap {
+  constructor() {
+    this.grid = h("div", { class: "heat", role: "img" });
+    this.rows = h("tbody");
+    const steps = [1, 2, 3, 4].map((n) => h("i", { class: `level${n}` }));
+    this.element = h("div", {}, this.grid,
+      h("div", { class: "legend heat-legend" }, h("span", {}, "Less"), h("span", { class: "steps" }, steps), h("span", {}, "More data in an hour")),
+      h("details", { class: "as-table" }, h("summary", {}, "Show as table"),
+        h("div", { class: "table" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, h("th", {}, "Hour"), h("th", { class: "number" }, "Days active"), h("th", { class: "number" }, "Average when active"))), this.rows))));
+  }
+
+  update(hours) {
+    const key = JSON.stringify(hours);
+    if (!hours.length || this.key === key) return;
+    this.key = key;
+    const cells = new Map();
+    const perHour = Array.from({ length: 24 }, () => []);
+    for (const { start, bytes } of hours) {
+      const moment = new Date(start * 1000);
+      const cell = `${moment.toDateString()}/${moment.getHours()}`;
+      cells.set(cell, (cells.get(cell) ?? 0) + bytes);
+      perHour[moment.getHours()].push(bytes);
+    }
+    const sorted = [...cells.values()].sort((a, b) => a - b);
+    const limits = [0.25, 0.5, 0.8].map((share) => sorted[Math.floor(sorted.length * share)]);
+    const last = new Date(hours.at(-1).start * 1000);
+    const parts = [h("span"), ...Array.from({ length: 24 }, (_, i) => h("span", { class: "hour" }, i % 3 ? "" : i))];
+    for (let back = 13; back >= 0; back -= 1) {
+      const day = new Date(last.getFullYear(), last.getMonth(), last.getDate() - back);
+      parts.push(h("span", { class: "day" }, h("span", {}, `${format.weekday(day)} `), format.shortDate(day)));
+      for (let hour = 0; hour < 24; hour += 1) {
+        const size = cells.get(`${day.toDateString()}/${hour}`) ?? 0;
+        const level = size ? 1 + limits.filter((limit) => size > limit).length : 0;
+        parts.push(h("i", { class: `level${level}`, title: `${format.day(day)}, ${hour}:00: ${size ? format.bytes(size) : "no traffic"}` }));
+      }
+    }
+    this.grid.replaceChildren(...parts);
+    const busiest = perHour.map((list, i) => [list.reduce((a, b) => a + b, 0), i]).sort((a, b) => b[0] - a[0])[0][1];
+    this.grid.setAttribute("aria-label", `Traffic by day and hour. Busiest around ${busiest}:00. The table below has the numbers.`);
+    this.rows.replaceChildren(...perHour.map((list, i) => h("tr", {}, h("td", {}, `${i}:00`), h("td", { class: "number" }, list.length),
+      h("td", { class: "number" }, list.length ? format.bytes(list.reduce((a, b) => a + b, 0) / list.length) : "–"))));
   }
 }
 

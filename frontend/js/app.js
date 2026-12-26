@@ -2,14 +2,19 @@
 
 import { LiveUpdates, readToken, request } from "./api.js";
 import { sparkline } from "./charts.js";
-import { MODES, deviceName } from "./components.js";
+import { MODES, deviceName, rank } from "./components.js";
 import { h, icon, s, setText } from "./dom.js";
 import * as format from "./format.js";
 import { assistant } from "./pages/assistant.js";
-import { history, storedSession } from "./pages/history.js";
+import { compare } from "./pages/compare.js";
+import { device } from "./pages/device.js";
+import { encryption } from "./pages/encryption.js";
+import { history as sessions, storedSession } from "./pages/history.js";
 import { alerts, connections, devices, dns } from "./pages/live.js";
+import { map } from "./pages/map.js";
 import { overview } from "./pages/overview.js";
 import { packets } from "./pages/packets.js";
+import { rules } from "./pages/rules.js";
 import { settings } from "./pages/settings.js";
 import { locked, start } from "./pages/start.js";
 
@@ -20,17 +25,23 @@ const PAGES = {
   devices: ["Devices", devices],
   connections: ["Connections", connections],
   dns: ["DNS", dns],
+  map: ["World map", map],
+  encryption: ["Encryption", encryption],
+  device: ["Device", device],
+  rules: ["Alert rules", rules],
+  compare: ["Compare sessions", compare],
   packets: ["Packets", packets],
   assistant: ["Assistant", assistant],
-  history: ["History", (app, id) => (/^\d+$/.test(id) ? storedSession(app, Number(id)) : history(app))],
+  history: ["History", (app, id) => (/^\d+$/.test(id) ? storedSession(app, Number(id)) : sessions(app))],
   settings: ["Settings", settings],
   start: ["New session", start],
 };
 const MENU = {
-  Monitor: ["overview", "alerts", "devices", "connections", "dns"],
+  Monitor: ["overview", "alerts", "devices", "connections", "map", "dns", "encryption"],
   Investigate: ["packets", "assistant", "history"],
-  "Set up": ["settings"],
+  "Set up": ["rules", "settings"],
 };
+const PARENTS = { device: "devices", compare: "history" }; // pages without a menu entry
 const REFRESH_EVERY = 5000;
 
 const $ = (id) => document.getElementById(id);
@@ -51,6 +62,8 @@ class App {
   window = 900;
   privacy = localStorage.getItem("netscope-privacy") === "on";
   focusAlert = null;
+  notifyLevel = localStorage.getItem("netscope-notify") ?? "off";
+  #told = { session: 0, number: 0 };
   #view = null;
   #shown = "";
   #lost = h("p", { class: "notice", hidden: true, role: "status" }, "Connection to NetScope lost. Trying again. If this stays, check that it is still running in the terminal.");
@@ -72,6 +85,7 @@ class App {
       onState: (state) => {
         this.state = state;
         this.#lost.hidden = true;
+        this.#announceAlerts();
         this.redraw();
       },
       onLost: () => { this.#lost.hidden = false; },
@@ -162,10 +176,10 @@ class App {
   #updateFrame(page) {
     const { mode, status, source = "", alerts: found = [], error, storage_failed: storageFailed, series, rate, packets } = this.state;
     for (const link of $("nav").querySelectorAll("a")) {
-      if (link.dataset.page === page) link.setAttribute("aria-current", "page");
+      if (link.dataset.page === (PARENTS[page] ?? page)) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    const open = found.filter((a) => !a.reviewed && a.severity !== "info").length;
+    const open = found.filter((a) => !a.reviewed && !a.muted && a.severity !== "info").length;
     const badge = $("nav").querySelector("b");
     badge.hidden = open === 0;
     setText(badge, open);
@@ -205,6 +219,8 @@ class App {
 
   switchPrivacy() {
     this.privacy = !this.privacy;
+    // The address of a device page contains the device's address.
+    if (location.hash.startsWith("#/device/")) history.replaceState(null, "", "#/devices");
     localStorage.setItem("netscope-privacy", this.privacy ? "on" : "off");
     this.maskButton.setAttribute("aria-pressed", this.privacy);
     main.replaceChildren(); // nothing unmasked stays visible while waiting
@@ -324,21 +340,113 @@ class App {
     else location.hash = "#/alerts";
   }
 
-  async review(sessionId, number, reviewed) {
-    const done = await this.act("PUT", `/sessions/${sessionId}/alerts/${number}`, { json: { reviewed } });
+  /** `changes`: { reviewed } or { false_alarm }. */
+  async judge(sessionId, number, changes) {
+    const done = await this.act("PUT", `/sessions/${sessionId}/alerts/${number}`, { json: changes });
     const alert = sessionId === this.state?.session_id && this.state.alerts?.find((a) => a.number === number);
     if (done && alert) {
-      alert.reviewed = reviewed;
+      // Shown at once; the next update from the server confirms it.
+      if ("false_alarm" in changes) {
+        alert.verdict = changes.false_alarm ? "false_alarm" : "";
+        alert.reviewed = alert.muted = changes.false_alarm;
+      } else alert.reviewed = changes.reviewed;
+      this.redraw();
+    }
+    if (done && changes.false_alarm) this.toast("Marked as a false alarm. The same activity stays quiet from now on.");
+    return done;
+  }
+
+  mute(sessionId, alert) {
+    return new Promise((resolve) => {
+      let done = null;
+      const option = (name, value, label, checked) => h("label", { class: "option" }, h("input", { type: "radio", name, value, checked }), label);
+      const form = h("form", { class: "stack", onsubmit: async (event) => {
+        event.preventDefault();
+        const chosen = new FormData(form);
+        done = await this.act("POST", `/sessions/${sessionId}/alerts/${alert.number}/mute`, { json: { scope: chosen.get("scope"), hours: Number(chosen.get("hours")) || null } });
+        if (done) dialog.close();
+      } },
+      h("fieldset", {}, h("legend", {}, "What should stay quiet?"), option("scope", "this", "Only this activity", true), option("scope", "kind", "Every alert of this kind")),
+      h("fieldset", {}, h("legend", {}, "For how long?"), option("hours", 1, "1 hour"), option("hours", 24, "1 day", true), option("hours", 168, "1 week"), option("hours", 0, "No end")),
+      h("p", { class: "muted small" }, "Muted alerts are still recorded, but not counted or announced. You can undo this on the Alert rules page."),
+      h("div", { class: "row" }, h("button", { class: "button primary", type: "submit" }, "Mute"), h("button", { class: "button", type: "button", onclick: () => dialog.close() }, "Cancel")));
+      this.showDialog(`Mute “${alert.title}”`, form);
+      dialog.addEventListener("close", () => resolve(done), { once: true });
+    });
+  }
+
+  async trust(device, trusted) {
+    const done = await this.act("PUT", `/devices/${device.mac}`, { json: { trusted } });
+    const shown = done && this.state?.devices?.find((d) => d.mac === device.mac);
+    if (shown) {
+      shown.trusted = trusted;
       this.redraw();
     }
     return done;
   }
 
-  rename(device) {
+  // -- notifications ----------------------------------------------------------------
+
+  setNotifyLevel(level) {
+    this.notifyLevel = level;
+    localStorage.setItem("netscope-notify", level);
+  }
+
+  /** Through the browser, so nothing leaves the computer. */
+  notify(title, body, onclick) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const note = new Notification(title, { body, icon: "icon.svg", tag: title });
+    note.onclick = () => {
+      window.focus();
+      note.close();
+      onclick?.();
+    };
+  }
+
+  #announceAlerts() {
+    const { session_id: session, alerts: found = [] } = this.state;
+    const newest = Math.max(0, ...found.map((a) => a.number));
+    const known = this.#told.session === session ? this.#told.number : 0;
+    this.#told = { session, number: newest };
+    if (this.notifyLevel === "off") return;
+    const fresh = found.filter((a) => a.number > known && !a.muted && !a.reviewed && rank(a.severity) >= rank(this.notifyLevel)
+      && Date.now() / 1000 - a.first_seen < 60); // old news from a file or an earlier hour is no news
+    if (fresh.length > 3) this.notify(`${fresh.length} new alerts`, fresh.map((a) => a.title).join(", "), () => { location.hash = "#/alerts"; });
+    else for (const a of fresh) this.notify(a.title, a.summary, () => this.openAlert(a.number));
+  }
+
+  // -- export -------------------------------------------------------------------------
+
+  exportSession(id) {
+    const choice = (path, label, text) => h("button", { class: "export", type: "button", onclick: () => this.#download(id, path) }, h("strong", {}, label), h("small", {}, text));
+    this.showDialog("Export this session",
+      h("p", {}, this.privacy ? "The privacy mask is on, so addresses and names are replaced with stand-ins." : "Files contain the real addresses and names of your network. Turn on the privacy mask first if you want to share one."),
+      h("div", { class: "exports" },
+        choice("report.pdf", "PDF report", "Health score, alerts, traffic, devices and encryption, ready to print"),
+        choice("export.json", "JSON, everything", "The whole session for scripts and other tools"),
+        choice("export/connections.csv", "CSV, connections", "Who talked to whom"),
+        choice("export/devices.csv", "CSV, devices", "Names, addresses and traffic"),
+        choice("export/alerts.csv", "CSV, alerts", "With your verdicts"),
+        choice("export/dns.csv", "CSV, DNS", "Names looked up"),
+        choice("export/tls.csv", "CSV, encrypted connections", "Server names and TLS versions")));
+  }
+
+  async #download(id, path) {
+    const file = await this.act("GET", `/sessions/${id}/${path}`, { query: { privacy: this.privacy }, file: true });
+    if (!file) return;
+    const link = h("a", { href: URL.createObjectURL(file), download: `netscope-${id}-${path.split("/").at(-1)}` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  }
+
+  rename(device, after = () => {}) {
     const input = h("input", { id: "device-label", maxlength: 60, value: device.label, placeholder: device.hostname || "For example: Kitchen speaker" });
     const save = async (event) => {
       event.preventDefault();
-      if (await this.act("PUT", `/devices/${device.mac}`, { json: { label: input.value } })) dialog.close();
+      if (await this.act("PUT", `/devices/${device.mac}`, { json: { label: input.value } })) {
+        dialog.close();
+        after();
+      }
     };
     this.showDialog("Name this device", h("form", { class: "stack tight", onsubmit: save },
       h("label", { for: "device-label" }, `${deviceName(device)}, ${device.mac}`),

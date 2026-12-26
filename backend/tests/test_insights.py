@@ -340,7 +340,7 @@ def health(**changes):
 
 
 def an_alert(severity, **state):
-    return {"severity": severity, "reviewed": False, "muted": False, **state}
+    return {"severity": severity, "title": "Scan", "reviewed": False, "muted": False, **state}
 
 
 class TestHealth:

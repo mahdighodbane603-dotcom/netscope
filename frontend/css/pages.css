@@ -48,7 +48,7 @@
 .packets td:nth-child(-n+6) { white-space: nowrap; }
 .packets .info { min-width: 260px; max-width: 0; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .packets tr[aria-current] { background: var(--accent-wash); }
-.detail { display: grid; gap: 14px; align-content: start; }
+.detail { display: grid; gap: 14px; align-content: start; scroll-margin-top: 70px; }
 .detail h3 { font-size: 14px; margin-bottom: 6px; }
 .layers { font-size: 14px; max-height: 420px; overflow: auto; }
 .layers summary, .leaf { display: list-item; width: 100%; min-height: 26px; padding: 3px 6px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
@@ -70,6 +70,20 @@
 @media (min-width: 1500px) {
   .inspector { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
 }
+
+/* World map ------------------------------------------------------------------ */
+.world { position: relative; margin-bottom: 10px; }
+.world svg { display: block; width: 100%; height: auto; }
+.land path { fill: var(--grid); stroke: var(--surface); stroke-width: 0.6; }
+.land .seen { fill: color-mix(in srgb, var(--series-1) 26%, var(--grid)); }
+.dot { cursor: pointer; }
+.dot circle { fill: var(--series-1); fill-opacity: 0.72; stroke: var(--surface); stroke-width: 1.5; }
+.dot.on circle { fill: var(--series-2); }
+.dot text { fill: var(--ink); font-size: 13px; font-weight: 500; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.countries-list { max-height: 480px; overflow: auto; }
+.countries .on { background: var(--accent-wash); }
+.countries td:first-child, .countries th:first-child { padding-left: 8px; }
+.countries td:last-child, .countries th:last-child { padding-right: 8px; }
 
 /* Settings ------------------------------------------------------------------- */
 .settings { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); align-items: start; }
@@ -104,9 +118,9 @@
   .adapter { grid-template-columns: auto minmax(0, 1fr) auto; }
   .adapter > svg.icon, .adapter .spark { display: none; }
   .choice dl { grid-template-columns: 96px minmax(0, 1fr); }
+  .dot text { display: none; } /* too small to read; the table has every name */
   .ask form { flex-wrap: wrap; }
   .ask input { flex-basis: 100%; }
   .ranking li { grid-template-columns: 20px minmax(0, 1fr); }
   .ranking li > :nth-child(n) { grid-column: 2; }
 }
-.detail { scroll-margin-top: 70px; }
