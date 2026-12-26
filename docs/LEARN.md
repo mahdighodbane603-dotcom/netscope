@@ -8,6 +8,10 @@ This page explains every detection in simple words. No network knowledge is need
 - [Traffic spike](#3-traffic-spike)
 - [ARP spoofing](#4-arp-spoofing)
 - [Suspicious DNS](#5-suspicious-dns)
+- [Unusual behaviour](#6-unusual-behaviour)
+- [Your own rules](#7-your-own-rules)
+- [The health score](#the-health-score)
+- [What encryption hides, and what it does not](#what-encryption-hides-and-what-it-does-not)
 - [What the AI assistant does and does not do](#what-the-ai-assistant-does-and-does-not-do)
 - [Try it yourself](#try-it-yourself)
 
@@ -122,8 +126,51 @@ different domains** within 60 seconds.
 
 **Severity:** medium.
 
-**When it is wrong:** some antivirus programs and content networks use long generated names. Encrypted
-DNS (DNS over HTTPS, common in browsers) is invisible to NetScope, so nothing can be detected there.
+**When it is wrong:** some antivirus programs and content networks use long generated names. Names
+inside encrypted DNS (common in browsers) are invisible to NetScope, so nothing can be detected there.
+
+## 6. Unusual behaviour
+
+**In everyday words:** the postman comes every morning. One night at three he carries out your television.
+
+**How it works:** NetScope remembers for each device how much data it moves in five minutes, at which hours it
+is active and which services it uses. It says nothing until it has seen the device for at least **5 hours on 3
+different days** in live captures. Then it reports
+
+- **far more data than usual:** over 4 times what it moves in its busiest five percent of the time, and at
+  least 50 MB in five minutes,
+- **a new service:** a device with at most 10 known services, such as a thermostat, uses one it never used,
+- **an unusual hour:** at least 1 MB at an hour at which it was never active, although NetScope watched at that
+  hour on 7 days or more.
+
+**Severity:** medium, and info for an unusual hour.
+
+**When it is wrong:** an update, a new app or a holiday changes habits. If a device was already hijacked when
+NetScope learned its habits, the bad behaviour counts as normal.
+
+## 7. Your own rules
+
+Built-in alerts do not know what *you* forbid. On the page **Alert rules** you can be told when a device
+contacts an address, looks up a name, uses a port, or moves more than a number of megabytes in an hour. A rule can
+count for one device only, and for certain hours only: "the games console after 22:00".
+
+## The health score
+
+The score starts at 100, and every finding takes away points. The page lists each one, and together they
+are exactly the missing points. An open critical alert costs 30, a high one 12 and a medium one 5, each up to a
+limit. Readable services and outdated encryption cost some as well. Alerts that you reviewed or muted do not count.
+
+**100 does not mean safe.** It means that NetScope saw nothing bad in the traffic that reached it.
+
+## What encryption hides, and what it does not
+
+Most connections are encrypted with TLS, so nobody on the way can read them. Before that starts, both sides
+greet each other in the open. The greeting often contains the **name of the server** and the **version** of the
+encryption. NetScope reads only this greeting. It cannot and does not decrypt anything.
+
+- **TLS 1.0 and 1.1** have known weaknesses. If you see them, an old device probably needs an update.
+- **HTTP, FTP and Telnet** are not encrypted at all. Never type a password there.
+- **Encrypted DNS** hides from your provider which names you look up. The company that answers still sees them.
 
 ## What the AI assistant does and does not do
 
@@ -162,6 +209,7 @@ The story repeats every ten minutes, and the first ten minutes are already there
 | 4:50 | It claims to be the router | ARP spoofing (critical) |
 | 6:20 | A computer sends hidden data in DNS names | DNS tunnel |
 | 8:00 | A very large upload starts | Traffic spike |
+| 7:20 | The thermostat uses SSH for the first time | Unusual behaviour |
 | from the second round | The TV asks for names that do not exist | Failed lookups |
 
 Open each alert and find the number that crossed the limit. Then look at the same moment in the

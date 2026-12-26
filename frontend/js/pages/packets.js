@@ -283,7 +283,7 @@ export function protocolPanels(app, session) {
         ? h("div", { class: "table" }, h("table", { class: "data" },
           h("thead", {}, h("tr", {}, h("th", {}, "Level"), h("th", {}, "Protocol"), h("th", {}, "Remark"), h("th", { class: "number" }, "Times"))),
           h("tbody", {}, details.notes.slice(0, 20).map((note) => h("tr", {},
-            h("td", {}, h("span", { class: `tag${note.level === "note" ? "" : " warn"}` }, LEVELS[note.level])), h("td", {}, note.protocol),
+            h("td", {}, h("span", { class: `tag${note.level === "note" ? "" : " warn"}` }, LEVELS[note.level])), h("td", { class: "nowrap" }, note.protocol),
             h("td", {}, note.message), h("td", { class: "number" }, format.count(note.count)))))))
         : empty({ title: "Nothing unusual", text: "TShark found no errors or remarks in these packets." }),
       h("span", { class: "muted" }, "Often harmless")));

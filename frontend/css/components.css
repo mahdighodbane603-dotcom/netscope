@@ -67,6 +67,7 @@
 table.data { width: 100%; border-collapse: collapse; font-size: 14px; }
 .data th { text-align: left; font-weight: 500; color: var(--muted); padding: 0 16px 8px 0; white-space: nowrap; }
 .data td { padding: 9px 16px 9px 0; border-top: 1px solid var(--line); vertical-align: baseline; overflow-wrap: anywhere; }
+.data .nowrap { white-space: nowrap; }
 .data .number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .data tr > :last-child { padding-right: 0; }
 .data small { display: block; color: var(--muted); font-size: 13px; }

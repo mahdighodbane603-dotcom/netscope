@@ -72,6 +72,11 @@
 }
 
 /* World map ------------------------------------------------------------------ */
+@media (min-width: 1360px) { /* the addresses fill the room under the map */
+  .with-map { grid-template-rows: auto 1fr; }
+  .with-map > :nth-child(2) { grid-area: 1 / 2 / 3 / 3; }
+  .with-map > :nth-child(3) { grid-area: 2 / 1; }
+}
 .world { position: relative; margin-bottom: 10px; }
 .world svg { display: block; width: 100%; height: auto; }
 .land path { fill: var(--grid); stroke: var(--surface); stroke-width: 0.6; }
@@ -81,6 +86,7 @@
 .dot.on circle { fill: var(--series-2); }
 .dot text { fill: var(--ink); font-size: 13px; font-weight: 500; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
 .countries-list { max-height: 480px; overflow: auto; }
+@media (min-width: 1900px) { .countries-list { max-height: 760px; } }
 .countries .on { background: var(--accent-wash); }
 .countries td:first-child, .countries th:first-child { padding-left: 8px; }
 .countries td:last-child, .countries th:last-child { padding-right: 8px; }

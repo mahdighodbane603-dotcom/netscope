@@ -8,6 +8,8 @@ from netscope.config import Thresholds
 from netscope.models import Alert, Evidence, Packet, Severity
 from netscope.netutil import is_device_mac, is_local, vendor_of
 
+_MAX_NEW = 2000  # more is a flood of forged addresses, not a network
+
 
 def lan_identity(packet: Packet) -> tuple[str, str] | None:
     """The (MAC, IP) a packet proves is on the local network, if any."""
@@ -39,7 +41,7 @@ class NewDeviceDetector:
 
     def observe(self, mac: str, ip: str, ts: float) -> Iterable[Alert]:
         """Also called for devices found by a network scan."""
-        if mac in self._known:
+        if mac in self._known or len(self._known) >= self._known_at_start + _MAX_NEW:
             return
         self._known.add(mac)
         if self._first_ts is None:

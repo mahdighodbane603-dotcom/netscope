@@ -7,7 +7,6 @@ shown, so live capture, PCAP files and demo mode all share exactly this path.
 from __future__ import annotations
 
 import time
-from collections import deque
 from collections.abc import Iterable, Iterator
 
 from netscope.activity import ActivityTracker, Baseline
@@ -26,11 +25,12 @@ from netscope.detectors import (
 )
 from netscope.devices import DeviceRegistry
 from netscope.flows import FlowTracker
-from netscope.models import Alert, Packet, RawFrame
+from netscope.models import Alert, Packet, RawFrame, Severity
 from netscope.services import service_of
 from netscope.stats import TrafficStats
 from netscope.tls import HelloReader
 
+_RANK = list(Severity)  # from info to critical
 _BIGGEST_EMPTY = 134  # Ethernet, IP and TCP headers with every option
 
 
@@ -42,7 +42,8 @@ class AlertBook:
     ) -> None:
         self.mutes = mutes or {}  # key -> until when, None without an end
         self._merge = merge_seconds
-        self.alerts: deque[Alert] = deque(maxlen=limit)
+        self.alerts: list[Alert] = []
+        self._limit = limit
         self._latest: dict[str, Alert] = {}
         self._next_id = 1
 
@@ -59,8 +60,12 @@ class AlertBook:
         alert.muted = self.is_muted(alert)
         self._next_id += 1
         self.alerts.append(alert)
+        if len(self.alerts) > self._limit:
+            # The oldest of the least serious ones. Otherwise a flood of invented
+            # devices could push a critical alert out of sight.
+            self.alerts.remove(min(self.alerts, key=lambda a: _RANK.index(a.severity)))
         self._latest[alert.key] = alert
-        if len(self._latest) > 2 * (self.alerts.maxlen or 500):
+        if len(self._latest) > 2 * self._limit:
             self._latest = {a.key: a for a in self.alerts}
 
     def is_muted(self, alert: Alert) -> bool:

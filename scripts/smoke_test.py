@@ -81,11 +81,10 @@ def check(process: subprocess.Popen, live: bool) -> None:
     assert "<title>" in page and "NetScope" in page
 
     if live:
-        cards = call("/api/interfaces")["interfaces"]
-        card = next(c for c in cards if c["recommended"])
+        card = next(c for c in call("/api/interfaces") if c["recommended"])
         call("/api/sessions", {"mode": "live", "interface": card["id"]})
         time.sleep(2)
-        urllib.request.urlopen("https://example.com", timeout=20).read()
+        urllib.request.urlopen("http://example.com", timeout=20).read()
         time.sleep(3)
     else:
         time.sleep(3)

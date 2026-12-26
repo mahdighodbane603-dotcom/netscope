@@ -108,7 +108,7 @@ export function map(app, id) {
       }
 
       const content = h("div", { class: "stack" },
-        h("div", { class: "split" }, h("section", { class: "panel" }, canvas, note), panel("Countries", table)), detail);
+        h("div", { class: "split with-map" }, h("section", { class: "panel" }, canvas, note), panel("Countries", table), detail));
       return {
         element: h("div", {}, none, content),
         update(found) {

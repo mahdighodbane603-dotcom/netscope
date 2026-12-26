@@ -1,6 +1,6 @@
 [project]
 name = "netscope"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local, privacy-respecting network traffic analyzer with explainable alerts."
 readme = "README.md"
 license = "MIT"

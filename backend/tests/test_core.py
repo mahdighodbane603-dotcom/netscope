@@ -17,8 +17,8 @@ from helpers import (
     dns,
     syn,
 )  # fmt: skip
-from netscope.analyzer import Analyzer
-from netscope.models import Packet, RawFrame
+from netscope.analyzer import AlertBook, Analyzer
+from netscope.models import Alert, Packet, RawFrame, Severity
 from netscope.netutil import format_rate, is_group_address, is_local, vendor_of
 from netscope.sources.pcap import PcapError, read_pcap, write_pcap
 from netscope.stats import BoundedCounter, TimeSeries, TrafficStats, direction_of, service_of
@@ -160,6 +160,21 @@ class TestPcap:
         path.write_bytes(path.read_bytes()[:10])
         with pytest.raises(PcapError):
             list(read_pcap(path))
+
+
+def test_a_flood_of_harmless_alerts_cannot_hide_a_serious_one():
+    book = AlertBook(300, limit=5)
+
+    def add(key, severity):
+        book.add(Alert("kind", key, severity, key, "", 1000.0, [], "", [], []))
+
+    add("spoofing", Severity.CRITICAL)
+    add("scan", Severity.HIGH)
+    for number in range(50):
+        add(f"device {number}", Severity.INFO)
+    assert [a.key for a in book.alerts] == [
+        "spoofing", "scan", "device 47", "device 48", "device 49",
+    ]  # fmt: skip
 
 
 def test_the_fast_address_checks_agree_with_python():

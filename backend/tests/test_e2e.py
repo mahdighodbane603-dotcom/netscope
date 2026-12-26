@@ -528,6 +528,20 @@ def test_exports_are_downloaded(page, tmp_path):
         page.keyboard.press("Escape")
 
 
+def test_the_assistant_page_is_never_blank(page):
+    """Looking for a model can take seconds, and it can fail."""
+    waiting = []
+    page.route("**/api/assistant", waiting.append)
+    open_view(page, "assistant")
+    page.locator("main .panel .loading").wait_for()
+    page.wait_for_timeout(200)
+    waiting.pop().fulfill(status=422, json={"detail": "Broken on purpose."})
+    page.get_by_text("The assistant could not be checked").wait_for()
+    page.unroute("**/api/assistant")
+    page.get_by_role("button", name="Try again").click()
+    page.get_by_text("The assistant could not be checked").wait_for(state="hidden")
+
+
 class TestAssistant:
     """The page with a scripted model instead of a real one."""
 

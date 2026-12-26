@@ -2,7 +2,7 @@
 // together with the data it is based on.
 
 import { request } from "../api.js";
-import { deviceName, head, setEmpty, severityBadge, whyEmpty } from "../components.js";
+import { deviceName, empty, head, loading, setEmpty, severityBadge, whyEmpty } from "../components.js";
 import { h, reconcile, setText } from "../dom.js";
 import * as format from "../format.js";
 
@@ -19,7 +19,7 @@ export function assistant(app) {
   let latest = 0;
   const runs = h("div", { class: "stack" });
   const where = h("p", { class: "where" });
-  const setup = h("section", { class: "panel", hidden: true });
+  const setup = h("section", { class: "panel" }, loading()); // looking for a model takes a moment
   const question = h("input", { id: "question", maxlength: 500, required: true, autocomplete: "off", placeholder: "Ask about this traffic", "aria-label": "Question" });
   const device = h("select", { id: "device", "aria-label": "Device to investigate" });
   const button = (label, onclick, kind = "") => h("button", { class: `button ${kind}`, type: "button", onclick }, label);
@@ -53,7 +53,8 @@ export function assistant(app) {
           : `${status.model} runs on this computer. Nothing is sent anywhere.`);
       } else setup.replaceChildren(...setupHelp(status, readStatus));
     } catch (error) {
-      app.fail(error);
+      setup.hidden = false;
+      setup.replaceChildren(empty({ title: "The assistant could not be checked", text: error.message, actions: [["Try again", readStatus]], failed: true }));
     }
   }
 

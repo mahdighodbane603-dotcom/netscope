@@ -6,7 +6,7 @@ What was chosen, why, and what it costs. Newest topics are at the end.
 
 | Part | Choice | Why | Cost |
 | --- | --- | --- | --- |
-| Language | Python 3.11+ | The best-supported packet tools are in Python, and detection rules stay readable | Slower than C or Rust; about 75,000 to 90,000 packets per second on the development laptop |
+| Language | Python 3.11+ | The best-supported packet tools are in Python, and detection rules stay readable | Slower than C or Rust; about 60,000 packets per second in the analyzer and 37,000 in the whole program on the development laptop |
 | Capture and PCAP reading | Scapy | Mature, works on Windows, Linux and macOS, reads PCAP and PCAPNG | GPL-2.0 licence (see below) |
 | Backend | FastAPI with uvicorn | Checks input from type hints and describes the API | – |
 | Database | SQLite from the standard library | One file, no server to install, fast enough for one user | One writer at a time |
@@ -80,7 +80,57 @@ masked runs of the assistant never contain real names in the first place.
 - **Answers are checked without AI** where possible: cited tables must exist, and addresses must occur in
   the data. Triage can change the order of alerts, but not their severity or which ones are shown.
 
+- **An empty search is widened.** Small models search too narrowly and then report that nothing happened. If a
+  search chosen by the model finds nothing, it gets the whole table and a note that says so. Failed names are
+  always added to DNS answers.
+
+## Wireshark is a guest, not a part
+
+TShark knows thousands of protocols; writing that again would be foolish. But it is a large program that parses
+untrusted data, so it only runs on files, on request, with a time limit, an output limit and an empty profile.
+It is started by its full path and without a shell. Nothing depends on it. The GPL does not reach NetScope's
+code, because both only exchange files and text.
+
+Saving packet contents is off by default. It is a choice per session, limited to 500 MB, and the files are
+deleted after 24 hours.
+
+## A score that can be checked
+
+The health score starts at 100 and every finding takes away a fixed number of points. There is no hidden
+weighting, and the reasons add up to exactly the missing points. Muted and reviewed alerts do not count.
+
+## Normal behaviour without machine learning
+
+For each device NetScope keeps the amount of data per five minutes and the services it used. "Unusual" means
+more than four times its busiest five percent and at least 50 MB, a service that a device with few tasks never
+used, or activity at an hour at which it was never active. Each can be explained in one sentence. The price:
+slow changes are not noticed, and it takes at least three days.
+
+## Countries come from the registries
+
+Most free location databases need an account or forbid passing them on. The NRO statistics are public and
+exact about who holds an address, but not about where a server stands. The interface says so. The file ships
+with NetScope, because asking a service would tell it every address you talk to.
+
+## PDF with ReportLab
+
+It has a BSD licence and needs no browser or system library. It installs Pillow, which NetScope never uses to
+open an image. Pillow 13.0.0 has a known flaw in arithmetic on untrusted images (CVE-2026-137940) without a fixed
+version on 26 December 2026. NetScope never runs that code, so it is not affected.
+
+## Limits against floods
+
+Forged addresses cost an attacker nothing, so everything that grows with the number of addresses has an end:
+2,000 devices and 200,000 connections per session. Known rows keep counting after that. The live list holds
+500 alerts, and the least serious ones leave first, so a flood cannot hide a critical one.
+
 ## Things that turned out differently
+
+- A capture with 20,000 forged senders ran for more than 400 seconds without an end. Each save touched index
+  pages all over a file that no longer fitted SQLite's 2 MB cache. A larger cache, sorted rows and a faster check
+  for local addresses brought it to 76 seconds.
+- The JSON export handed the web server one row at a time: 40 seconds for 200,000 rows. In larger pieces it takes 5.
+- `start.sh` was not marked as executable in git, so it would have failed for everyone on Linux and macOS.
 
 - The first recommended local model, `qwen3:4b`, always thinks out loud and ran into the time limit.
   `qwen3:4b-instruct` answers directly. Answers now also have a length limit.
