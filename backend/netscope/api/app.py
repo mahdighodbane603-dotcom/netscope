@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from netscope import __version__, discovery
+from netscope.agents import AgentBusyError, AgentService, SetupError
 from netscope.api import routes, socket
 from netscope.api.security import LOCAL_HOSTS, RESPONSE_HEADERS
 from netscope.db import Database, Repository
@@ -35,8 +36,9 @@ def frontend_dir() -> Path:
     return bundled if bundled.is_dir() else package.parents[1] / "frontend"
 
 
-def create_app(data_dir: Path, token: str) -> FastAPI:
-    database = Database(data_dir / "netscope.db")
+def create_app(data_dir: Path, token: str, env_file: Path = Path(".env")) -> FastAPI:
+    database_path = data_dir / "netscope.db"
+    database = Database(database_path)
     repository = Repository(database)
     repository.interrupt_unfinished()
     for leftover in data_dir.glob(f"*{routes.UPLOAD_SUFFIX}"):
@@ -49,6 +51,7 @@ def create_app(data_dir: Path, token: str) -> FastAPI:
         cleaner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cleaner
+        await run_in_threadpool(app.state.agents.close)
         await run_in_threadpool(app.state.manager.stop)
         database.close()
 
@@ -66,6 +69,7 @@ def create_app(data_dir: Path, token: str) -> FastAPI:
     app.state.repository = repository
     app.state.manager = SessionManager(repository)
     app.state.redactor = Redactor()
+    app.state.agents = AgentService(repository, database_path, app.state.redactor, env_file)
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
@@ -78,6 +82,8 @@ def create_app(data_dir: Path, token: str) -> FastAPI:
     @app.exception_handler(live.CaptureError)
     @app.exception_handler(discovery.DiscoveryError)
     @app.exception_handler(SessionBusyError)
+    @app.exception_handler(AgentBusyError)
+    @app.exception_handler(SetupError)
     async def explain(_: Request, error: Exception) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=409)
 

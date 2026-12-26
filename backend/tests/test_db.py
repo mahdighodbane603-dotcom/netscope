@@ -75,7 +75,7 @@ class TestMigrations:
             )
         old.close()
         new = Database(path)
-        assert new.version == 2
+        assert new.version == len(migrations)
         assert Repository(new).sessions()[1][0]["source"] == "old"
         assert Repository(new).retention_days() == 30
         new.close()
@@ -92,7 +92,7 @@ class TestMigrations:
 
     def test_newer_database_is_left_alone(self, tmp_path):
         path = tmp_path / "x.db"
-        Database(path, {1: "", 2: "", 3: ""}).close()
+        Database(path, dict.fromkeys(range(1, len(load_migrations()) + 2), "")).close()
         with pytest.raises(DatabaseVersionError, match="Update NetScope"):
             Database(path)
 

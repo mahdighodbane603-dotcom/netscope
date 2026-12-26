@@ -192,6 +192,71 @@ Pings the local subnet and adds every device found.
 
 Returns 200: [ScanResult](#scanresult)
 
+## Assistant
+
+### `GET /api/assistant`
+
+Whether AI is set up in `.env`, and whether the model runs here or in the cloud.
+
+Returns 200: [AssistantStatus](#assistantstatus)
+
+### `GET /api/sessions/{session_id}/agent-runs`
+
+The newest 20 runs with every step. With `privacy`, only runs that never saw real names.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: list of [AgentRun](#agentrun)
+
+### `POST /api/sessions/{session_id}/agent-runs`
+
+Starts an agent. With `privacy`, the model only gets stand-ins for names and addresses.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `session_id` | integer | required |
+| `privacy` | boolean | `False` |
+
+Body: [StartTriage](#starttriage) or [StartReport](#startreport) or [StartInvestigation](#startinvestigation) or [StartChat](#startchat)
+
+Returns 201: [AgentRunId](#agentrunid)
+
+### `GET /api/agent-runs/{run_id}`
+
+Read Agent Run
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `run_id` | integer (≥ 1) | required |
+| `privacy` | boolean | `False` |
+
+Returns 200: [AgentRun](#agentrun)
+
+### `POST /api/agent-runs/{run_id}/approval`
+
+Lets the text of one step go to the cloud model. Every request needs its own approval.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `run_id` | integer (≥ 1) | required |
+
+Body: [Approval](#approval)
+
+Returns 204
+
+### `POST /api/agent-runs/{run_id}/cancel`
+
+Stops a run. Nothing more is sent.
+
+| Parameter | Type | Default |
+| --- | --- | --- |
+| `run_id` | integer (≥ 1) | required |
+
+Returns 204
+
 ## Settings
 
 ### `GET /api/settings`
@@ -220,6 +285,41 @@ The server closes the connection with code 1008 if the token or the options are 
 
 ## Objects
 
+### AgentRun
+
+| Field | Type |
+| --- | --- |
+| `id` | integer |
+| `session_id` | integer |
+| `agent` | `triage`, `investigation`, `report`, `chat` |
+| `subject` | string |
+| `model` | string |
+| `cloud` | boolean |
+| `masked` | boolean |
+| `status` | `running`, `waiting`, `done`, `failed`, `cancelled` |
+| `answer` | string |
+| `note` | string |
+| `error` | string |
+| `started_at` | number |
+| `ended_at` | number or null |
+| `steps` | list of [AgentStep](#agentstep) |
+
+### AgentRunId
+
+| Field | Type |
+| --- | --- |
+| `run_id` | integer |
+
+### AgentStep
+
+| Field | Type |
+| --- | --- |
+| `number` | integer |
+| `kind` | `lookup`, `request`, `reply` |
+| `title` | string |
+| `detail` | object |
+| `ts` | number |
+
 ### Alert
 
 | Field | Type |
@@ -242,6 +342,22 @@ The server closes the connection with code 1008 if the token or the options are 
 | Field | Type |
 | --- | --- |
 | `reviewed` | boolean |
+
+### Approval
+
+| Field | Type |
+| --- | --- |
+| `step` | integer |
+
+### AssistantStatus
+
+| Field | Type |
+| --- | --- |
+| `enabled` | boolean |
+| `ready` | boolean |
+| `model` | string |
+| `cloud` | boolean |
+| `problem` | string |
 
 ### Connection
 
@@ -381,11 +497,25 @@ The server closes the connection with code 1008 if the token or the options are 
 | --- | --- |
 | `retention_days` | integer (≥ 0.0, ≤ 3650.0) |
 
+### StartChat
+
+| Field | Type |
+| --- | --- |
+| `agent` | `chat` |
+| `question` | string (length ≤ 500) |
+
 ### StartDemo
 
 | Field | Type |
 | --- | --- |
 | `mode` | `demo` |
+
+### StartInvestigation
+
+| Field | Type |
+| --- | --- |
+| `agent` | `investigation` |
+| `device` | string |
 
 ### StartLive
 
@@ -393,3 +523,15 @@ The server closes the connection with code 1008 if the token or the options are 
 | --- | --- |
 | `mode` | `live` |
 | `interface` | string (length ≤ 200) |
+
+### StartReport
+
+| Field | Type |
+| --- | --- |
+| `agent` | `report` |
+
+### StartTriage
+
+| Field | Type |
+| --- | --- |
+| `agent` | `triage` |

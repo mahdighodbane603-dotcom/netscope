@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
+from fastapi import Path
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 Mode = Literal["demo", "live", "pcap", "discovery"]
 Status = Literal["running", "ready", "finished", "stopped", "error", "interrupted"]
+RowId = Annotated[int, Path(ge=1, lt=2**63)]
 Mac = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")]
 
 
@@ -42,6 +44,35 @@ class Settings(Request):
     retention_days: int = Field(
         ge=0, le=3650, description="Delete sessions older than this many days. 0 keeps them."
     )
+
+
+class StartTriage(Request):
+    agent: Literal["triage"]
+
+
+class StartReport(Request):
+    agent: Literal["report"]
+
+
+class StartInvestigation(Request):
+    agent: Literal["investigation"]
+    device: Annotated[
+        str, StringConstraints(pattern=r"^([0-9a-f]{2}(:[0-9a-f]{2}){5}|MAC-[0-9a-f]{6})$")
+    ] = Field(description="MAC address, or its stand-in while the privacy mask is on")
+
+
+class StartChat(Request):
+    agent: Literal["chat"]
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+StartAgent = Annotated[
+    StartTriage | StartReport | StartInvestigation | StartChat, Field(discriminator="agent")
+]
+
+
+class Approval(Request):
+    step: int = Field(description="Number of the step whose text you have seen")
 
 
 class SocketOptions(Request):
@@ -168,3 +199,40 @@ class ScanResult(BaseModel):
 
 class Forgotten(BaseModel):
     forgotten: int
+
+
+class AssistantStatus(BaseModel):
+    enabled: bool
+    ready: bool
+    model: str
+    cloud: bool
+    problem: str
+
+
+class AgentRunId(BaseModel):
+    run_id: int
+
+
+class AgentStep(BaseModel):
+    number: int
+    kind: Literal["lookup", "request", "reply"]
+    title: str
+    detail: dict
+    ts: float
+
+
+class AgentRun(BaseModel):
+    id: int
+    session_id: int
+    agent: Literal["triage", "investigation", "report", "chat"]
+    subject: str
+    model: str
+    cloud: bool
+    masked: bool
+    status: Literal["running", "waiting", "done", "failed", "cancelled"]
+    answer: str = Field(description="Text, or a JSON array for the triage agent")
+    note: str = Field(description="What NetScope found when it checked the answer")
+    error: str
+    started_at: float
+    ended_at: float | None
+    steps: list[AgentStep]

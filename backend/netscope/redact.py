@@ -16,6 +16,7 @@ _IPV4 = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)")
 _IPV6 = re.compile(r"(?<![\w:])(?=[0-9a-f:]*:[0-9a-f:]*:)[0-9a-f:]{3,39}(?![\w:])", re.I)
 _SHORTENED = re.compile(r"[^\s,]+…[^\s,]+")  # long DNS names cut inside alerts
 _DOMAIN = re.compile(r"(?<![\w.-])(?:[^\s.,:;()]+\.)+[a-z][a-z0-9-]+(?![\w-])", re.I)
+_STAND_IN = re.compile(r"\b(?:MAC|IP|name)-[0-9a-f]{6}\b")
 
 # Fields that hold nothing but a name, whatever it looks like.
 _NAME_FIELDS = {"hostname", "label", "name", "source"}
@@ -30,6 +31,8 @@ _SAFE_FIELDS = {
     "vendor",
     "protocol",
     "service",
+    "size",
+    "time",
 }
 
 
@@ -37,6 +40,7 @@ class Redactor:
     def __init__(self) -> None:
         # A random salt per run: stand-ins cannot be reversed by hashing guesses.
         self._salt = secrets.token_bytes(16)
+        self._originals: dict[str, str] = {}
 
     def apply(self, value: Any, field: str = "") -> Any:
         if isinstance(value, dict):
@@ -59,4 +63,10 @@ class Redactor:
 
     def _stand_in(self, prefix: str, value: str) -> str:
         digest = hashlib.blake2s(value.lower().encode(), key=self._salt, digest_size=3)
-        return f"{prefix}-{digest.hexdigest()}"
+        stand_in = f"{prefix}-{digest.hexdigest()}"
+        self._originals[stand_in] = value
+        return stand_in
+
+    def restore(self, text: str) -> str:
+        """Turns stand-ins back into the real values, for lookups in the database."""
+        return _STAND_IN.sub(lambda m: self._originals.get(m[0], m[0]), text)

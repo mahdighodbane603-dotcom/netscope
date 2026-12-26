@@ -123,6 +123,10 @@ class Repository:
                 "UPDATE sessions SET status = 'interrupted', "
                 "ended_at = coalesce(ended_at, started_at) WHERE status IN ('running', 'ready')"
             )
+            tx.execute(
+                "UPDATE agent_runs SET status = 'cancelled', ended_at = started_at "
+                "WHERE status IN ('running', 'waiting')"
+            )
 
     # -- reading sessions --------------------------------------------------------
 
@@ -240,6 +244,66 @@ class Repository:
             count = tx.execute("DELETE FROM devices").rowcount
         self._db.checkpoint()
         return count
+
+    # -- log of the AI agents ----------------------------------------------------
+
+    def create_agent_run(
+        self, session_id: int, agent: str, subject: str, *, model: str, cloud: bool, masked: bool
+    ) -> int:
+        with self._db.transaction() as tx:
+            return tx.execute(
+                "INSERT INTO agent_runs (session_id, agent, subject, model, cloud, masked, status, "
+                "started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)",
+                (session_id, agent, subject, model, cloud, masked, time.time()),
+            ).lastrowid
+
+    def add_agent_step(self, run_id: int, kind: str, title: str, detail: dict) -> int:
+        with self._db.transaction() as tx:
+            number = tx.execute(
+                "SELECT coalesce(max(number), 0) + 1 FROM agent_steps WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+            tx.execute(
+                "INSERT INTO agent_steps (run_id, number, kind, title, detail, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (run_id, number, kind, title, json.dumps(detail, ensure_ascii=False), time.time()),
+            )
+        return number
+
+    def update_agent_run(
+        self, run_id: int, status: str, *, answer: str = "", note: str = "", error: str = ""
+    ) -> None:
+        ended = None if status in ("running", "waiting") else time.time()
+        with self._db.transaction() as tx:
+            tx.execute(
+                "UPDATE agent_runs SET status = ?, answer = ?, note = ?, error = ?, ended_at = ? "
+                "WHERE id = ?",
+                (status, answer, note, error, ended, run_id),
+            )
+
+    def agent_runs(self, session_id: int, *, masked_only: bool, limit: int = 20) -> list[dict]:
+        rows = self._db.query(
+            "SELECT * FROM agent_runs WHERE session_id = ? AND masked >= ? "
+            "ORDER BY id DESC LIMIT ?",
+            (session_id, masked_only, limit),
+        )
+        return [self._with_steps(row) for row in rows]
+
+    def agent_run(self, run_id: int) -> dict | None:
+        rows = self._db.query("SELECT * FROM agent_runs WHERE id = ?", (run_id,))
+        return self._with_steps(rows[0]) if rows else None
+
+    def _with_steps(self, run: dict) -> dict:
+        steps = self._db.query(
+            "SELECT number, kind, title, detail, ts FROM agent_steps WHERE run_id = ? "
+            "ORDER BY number",
+            (run["id"],),
+        )
+        return {
+            **run,
+            "cloud": bool(run["cloud"]),
+            "masked": bool(run["masked"]),
+            "steps": [{**step, "detail": json.loads(step["detail"])} for step in steps],
+        }
 
     # -- settings and clean-up ---------------------------------------------------
 

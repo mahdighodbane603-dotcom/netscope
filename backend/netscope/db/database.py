@@ -92,3 +92,26 @@ class Database:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+
+class ReadOnlyDatabase:
+    """A second connection that SQLite itself refuses to write through.
+
+    The AI agents get this one, so no mistake in their code can change data.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._lock = RLock()
+        self._db = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False
+        )
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA query_only = ON")
+
+    def query(self, sql: str, parameters: tuple | dict = ()) -> list[dict]:
+        with self._lock:
+            return [dict(row) for row in self._db.execute(sql, parameters)]
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from netscope import discovery
+from netscope.agents import AgentService
 from netscope.api import schemas
 from netscope.api.security import require_token
 from netscope.db import Repository
@@ -37,6 +38,10 @@ def _repository(request: Request) -> Repository:
     return request.app.state.repository
 
 
+def _agents(request: Request) -> AgentService:
+    return request.app.state.agents
+
+
 def _mask(request: Request, privacy: Privacy = False):
     """Returns the function every reading endpoint passes its result through."""
     redactor: Redactor = request.app.state.redactor
@@ -46,6 +51,7 @@ def _mask(request: Request, privacy: Privacy = False):
 Privacy = Annotated[bool, Query(description="Replace addresses and names with stand-ins")]
 Manager = Annotated[SessionManager, Depends(_manager)]
 Repo = Annotated[Repository, Depends(_repository)]
+Agents = Annotated[AgentService, Depends(_agents)]
 Mask = Annotated[Any, Depends(_mask)]
 Limit = Annotated[int, Query(ge=1, le=500)]
 Offset = Annotated[int, Query(ge=0, le=10_000_000)]
@@ -169,8 +175,9 @@ def read_session(session: ExistingSession, mask: Mask) -> schemas.Session:
 
 
 @router.delete("/sessions/{session_id}", status_code=204, tags=["Sessions"])
-def delete_session(session: ExistingSession, manager: Manager) -> None:
+def delete_session(session: ExistingSession, manager: Manager, agents: Agents) -> None:
     """Deletes a session and everything recorded in it."""
+    agents.forget_session(session["id"])
     manager.delete_session(session["id"])
 
 
@@ -255,6 +262,65 @@ def read_scan_target() -> schemas.ScanTarget:
 def scan_network(manager: Manager) -> schemas.ScanResult:
     """Pings the local subnet and adds every device found."""
     return schemas.ScanResult(**manager.scan_network())
+
+
+# -- assistant -----------------------------------------------------------------
+
+
+@router.get("/assistant", tags=["Assistant"])
+def read_assistant(agents: Agents) -> schemas.AssistantStatus:
+    """Whether AI is set up in `.env`, and whether the model runs here or in the cloud."""
+    return agents.status()
+
+
+@router.get("/sessions/{session_id}/agent-runs", tags=["Assistant"])
+def list_agent_runs(
+    session: ExistingSession, repository: Repo, privacy: Privacy = False
+) -> list[schemas.AgentRun]:
+    """The newest 20 runs with every step. With `privacy`, only runs that never saw real names."""
+    return repository.agent_runs(session["id"], masked_only=privacy)
+
+
+@router.post("/sessions/{session_id}/agent-runs", status_code=201, tags=["Assistant"])
+def start_agent(
+    session: ExistingSession,
+    body: schemas.StartAgent,
+    manager: Manager,
+    agents: Agents,
+    request: Request,
+    privacy: Privacy = False,
+) -> schemas.AgentRunId:
+    """Starts an agent. With `privacy`, the model only gets stand-ins for names and addresses."""
+    subject = getattr(body, "question", "")
+    if isinstance(body, schemas.StartInvestigation):
+        subject = request.app.state.redactor.restore(body.device)
+    current = manager.session
+    if current and current.id == session["id"]:
+        current.save()  # the agent reads the database, which is a few seconds behind
+    return schemas.AgentRunId(run_id=agents.start(session["id"], body.agent, subject, privacy))
+
+
+@router.get("/agent-runs/{run_id}", tags=["Assistant"])
+def read_agent_run(
+    run_id: schemas.RowId, repository: Repo, privacy: Privacy = False
+) -> schemas.AgentRun:
+    run = repository.agent_run(run_id)
+    if run is None or (privacy and not run["masked"]):
+        raise HTTPException(404, "Unknown run.")
+    return run
+
+
+@router.post("/agent-runs/{run_id}/approval", status_code=204, tags=["Assistant"])
+def approve_request(run_id: schemas.RowId, body: schemas.Approval, agents: Agents) -> None:
+    """Lets the text of one step go to the cloud model. Every request needs its own approval."""
+    if not agents.approve(run_id, body.step):
+        raise HTTPException(409, "This step is not waiting for approval.")
+
+
+@router.post("/agent-runs/{run_id}/cancel", status_code=204, tags=["Assistant"])
+def cancel_run(run_id: schemas.RowId, agents: Agents) -> None:
+    """Stops a run. Nothing more is sent."""
+    agents.cancel(run_id)
 
 
 # -- settings ------------------------------------------------------------------

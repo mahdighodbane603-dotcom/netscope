@@ -25,7 +25,7 @@ def client(tmp_path, monkeypatch):
     # Never ask the computer running the tests about its real network.
     monkeypatch.setattr(live, "default_gateway", lambda: "10.0.0.1")
     monkeypatch.setattr(discovery, "own_addresses", lambda: {})
-    app = create_app(tmp_path, TOKEN)
+    app = create_app(tmp_path, TOKEN, tmp_path / ".env")
     headers = {"Authorization": f"Bearer {TOKEN}"}
     with TestClient(app, base_url="http://127.0.0.1", headers=headers) as c:
         yield c
