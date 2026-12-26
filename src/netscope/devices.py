@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from netscope.detectors import lan_identity
 from netscope.models import Device, Packet
-from netscope.netutil import is_device_mac, is_local, vendor_of
+from netscope.netutil import is_device_mac, is_group_address, is_local, vendor_of
 
 _MAX_DEVICES = 2000
 _MAX_IPS = 8
@@ -13,6 +13,7 @@ _MAX_IPS = 8
 class DeviceRegistry:
     def __init__(self, gateway_ip: str = "", own_macs: frozenset[str] = frozenset()) -> None:
         self.devices: dict[str, Device] = {}
+        self.remembered: dict[str, Device] = {}  # names from earlier sessions
         self.gateway_ip = gateway_ip
         self.gateway_mac = ""
         self._own_macs = own_macs
@@ -24,6 +25,7 @@ class DeviceRegistry:
             not self.gateway_mac
             and packet.src_ip
             and ":" not in packet.src_ip
+            and not is_group_address(packet.src_ip)
             and not is_local(packet.src_ip)
             and is_device_mac(packet.src_mac)
         ):
@@ -51,6 +53,10 @@ class DeviceRegistry:
             device = self.devices[mac] = Device(mac, ts, ts, vendor=vendor_of(mac))
             if mac in self._own_macs:
                 device.role = "this device"
+            if mac in self.remembered:
+                past = self.remembered[mac]
+                device.label, device.hostname = past.label, past.hostname
+                device.first_seen = past.first_seen
         device.last_seen = max(device.last_seen, ts)
         if ip and ip not in device.ips and len(device.ips) < _MAX_IPS:
             device.ips.append(ip)

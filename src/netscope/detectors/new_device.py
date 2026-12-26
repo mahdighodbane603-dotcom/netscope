@@ -14,8 +14,11 @@ def lan_identity(packet: Packet) -> tuple[str, str] | None:
     if packet.arp and is_device_mac(packet.arp.sender_mac):
         ip = packet.arp.sender_ip
         return packet.arp.sender_mac, "" if ip == "0.0.0.0" else ip
-    if is_device_mac(packet.src_mac) and is_local(packet.src_ip):
-        return packet.src_mac, packet.src_ip
+    if is_device_mac(packet.src_mac):
+        if is_local(packet.src_ip):
+            return packet.src_mac, packet.src_ip
+        if packet.src_ip == "0.0.0.0":  # asking DHCP for its first address
+            return packet.src_mac, ""
     return None
 
 

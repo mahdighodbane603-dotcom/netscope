@@ -16,7 +16,8 @@ _TCP_SERVICES = {
     587: "SMTP", 993: "IMAPS", 3389: "RDP", 8080: "HTTP", 8443: "HTTPS",
 }  # fmt: skip
 _UDP_SERVICES = {
-    53: "DNS", 67: "DHCP", 68: "DHCP", 123: "NTP", 443: "QUIC", 1900: "SSDP", 5353: "mDNS",
+    53: "DNS", 67: "DHCP", 68: "DHCP", 123: "NTP", 443: "QUIC", 1900: "SSDP",
+    3478: "STUN/TURN", 5353: "mDNS",
 }  # fmt: skip
 
 
