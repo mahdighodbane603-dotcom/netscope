@@ -69,6 +69,10 @@ class RuleDetector:
         """Also called while a capture runs, when the user changes a rule."""
         self._rules = [(rule, self._matcher(rule)) for rule in rules if rule.enabled]
 
+    @property
+    def active(self) -> bool:
+        return bool(self._rules)
+
     def inspect(self, packet: Packet) -> Iterable[Alert]:
         for rule, match in self._rules:
             if rule.device and rule.device not in (packet.src_mac, packet.dst_mac):

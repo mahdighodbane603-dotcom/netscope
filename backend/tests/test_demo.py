@@ -56,6 +56,6 @@ def test_same_seed_gives_the_same_traffic():
 
 def test_only_reserved_addresses_and_names_are_used(story):
     documentation = ("192.0.2.", "198.51.100.", "203.0.113.")
-    for ip in story.stats.hosts.counts:
+    for ip, _ in story.stats.busiest_hosts(10_000):
         assert ip.startswith(documentation) or is_local(ip), ip
     assert all(name.endswith(".example") for name in story.stats.domains.counts)

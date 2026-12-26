@@ -109,7 +109,6 @@ class TrafficStats:
         self.protocols: Counter[str] = Counter()
         self.sent = BoundedCounter()
         self.received = BoundedCounter()
-        self.hosts = BoundedCounter()
         self.dns_queries = 0
         self.dns_responses = 0
         self.dns_failures = 0
@@ -124,23 +123,27 @@ class TrafficStats:
             self.first_ts = packet.ts
         self.packets += 1
         self.bytes += packet.length
-        self.first_ts = min(self.first_ts, packet.ts)
-        self.last_ts = max(self.last_ts, packet.ts)
+        if packet.ts > self.last_ts:
+            self.last_ts = packet.ts
+        elif packet.ts < self.first_ts:
+            self.first_ts = packet.ts
         self.series.add(packet.ts, direction_of(packet, gateway_mac), packet.length)
-        service = service_of(packet)
+        service = packet.service or service_of(packet)
         self.protocols[service] += packet.length
         if packet.has_content:
             self.in_use[service] += packet.length
         if packet.src_ip and not is_group_address(packet.src_ip):
             self.sent.add(packet.src_ip, packet.length)
-            self.hosts.add(packet.src_ip, packet.length)
         if packet.dst_ip and not is_group_address(packet.dst_ip):
             self.received.add(packet.dst_ip, packet.length)
-            self.hosts.add(packet.dst_ip, packet.length)
         if packet.dns and 5353 not in (packet.src_port, packet.dst_port):
             self._add_dns(packet)
         if packet.tls and packet.tls.is_server:
             self.tls_versions[packet.tls.version] += 1
+
+    def busiest_hosts(self, n: int) -> list[tuple[str, int]]:
+        """Addresses by the data they sent and received."""
+        return (self.sent.counts + self.received.counts).most_common(n)
 
     def _add_dns(self, packet: Packet) -> None:
         dns = packet.dns

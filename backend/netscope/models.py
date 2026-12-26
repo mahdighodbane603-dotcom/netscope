@@ -68,6 +68,7 @@ class Packet:
     dns: DnsInfo | None = None
     tls: TlsHello | None = None
     device_name: str = ""  # announced by the sender through DHCP or mDNS
+    service: str = ""  # its name, filled in by the analyzer
     has_content: bool = False  # more than an empty handshake packet
     payload: memoryview | None = None
 

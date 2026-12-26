@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from netscope.activity import ActivityTracker, Baseline
 from netscope.config import Thresholds
@@ -27,6 +27,7 @@ from netscope.detectors import (
 from netscope.devices import DeviceRegistry
 from netscope.flows import FlowTracker
 from netscope.models import Alert, Packet, RawFrame
+from netscope.services import service_of
 from netscope.stats import TrafficStats
 from netscope.tls import HelloReader
 
@@ -105,15 +106,25 @@ class Analyzer:
             thresholds, baselines or {}, self.devices.name_of, self.devices.is_gateway_mac
         )
         self._new_device = NewDeviceDetector(thresholds, known_macs)
-        self._detectors: list[Detector] = [
-            self._new_device,
-            PortScanDetector(thresholds),
-            TrafficSpikeDetector(thresholds),
-            ArpSpoofDetector(thresholds, self.devices.is_gateway),
-            SuspiciousDnsDetector(thresholds),
-            self.rules,
-            self.behaviour,
-        ]
+        self._spike = TrafficSpikeDetector(thresholds)
+        self._scan = PortScanDetector(thresholds)
+        self._arp = ArpSpoofDetector(thresholds, self.devices.is_gateway)
+        self._dns = SuspiciousDnsDetector(thresholds)
+
+    def _detectors(self, packet: Packet) -> Iterator[Detector]:
+        """Those that could have something to say. Most packets are of no interest to most."""
+        yield self._new_device
+        yield self._spike
+        if packet.syn:
+            yield self._scan
+        if packet.dns:
+            yield self._dns
+        if packet.transport == "arp":
+            yield self._arp
+        if self.rules.active:
+            yield self.rules
+        if self.behaviour.active:
+            yield self.behaviour
 
     def feed(self, frame: RawFrame) -> None:
         packet = decode(frame)
@@ -127,11 +138,12 @@ class Analyzer:
         if packet.payload is not None:
             packet.tls = self._hellos.read(packet)
             packet.payload = None  # contents end here
+        packet.service = service_of(packet)
         self.devices.observe(packet)
         self.stats.add(packet, self.devices.gateway_mac)
         self.flows.add(packet)
         self.activity.add(packet, self.devices)
-        for detector in self._detectors:
+        for detector in self._detectors(packet):
             for alert in detector.inspect(packet):
                 self.alerts.add(alert)
 

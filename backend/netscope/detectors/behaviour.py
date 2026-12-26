@@ -42,6 +42,10 @@ class BehaviourDetector:
         """Also called during long captures, so they keep learning."""
         self._baselines = {mac: b for mac, b in baselines.items() if b.ready}
 
+    @property
+    def active(self) -> bool:
+        return bool(self._baselines)
+
     def inspect(self, packet: Packet) -> Iterable[Alert]:
         if not self._baselines:
             return

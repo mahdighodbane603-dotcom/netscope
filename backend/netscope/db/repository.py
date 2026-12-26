@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict
 
 from netscope.activity import Activity, ServiceUse
@@ -30,6 +30,9 @@ TLS_SORTS = {
 }
 # What can be exported in full, one row after the other.
 EXPORTS = ("connections", "dns_records", "tls_records")
+# Rows per session and table. Without an end, a flood of forged addresses would
+# fill the disk. Beyond it, known rows keep counting and new ones are left out.
+MOST_ROWS = 200_000
 DEMO_MUTE = "demo/"  # so that muting something in the demo never hides a real alert
 
 _SESSION_SUMMARY = """
@@ -43,8 +46,9 @@ _SESSION_SUMMARY = """
 
 
 class Repository:
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, most_rows: int = MOST_ROWS) -> None:
         self._db = database
+        self.most_rows = most_rows
 
     # -- writing a session -------------------------------------------------------
 
@@ -84,6 +88,28 @@ class Repository:
             ).rowcount
             if not updated:
                 return  # deleted by the user in the meantime
+            full = {
+                table: tx.execute(
+                    f"SELECT count(*) FROM {table} WHERE session_id = ?", (session_id,)
+                ).fetchone()[0]
+                >= self.most_rows
+                for table in ("connections", "dns_records")
+            }
+            # In the order of the index, so SQLite touches each page only once.
+            connections = sorted(connections, key=lambda c: (c.client_ip, c.server_ip))
+            if full["connections"]:
+                connections = _only_known(
+                    tx, connections, "connections WHERE session_id = ? AND client_ip = ? "
+                    "AND server_ip = ? AND server_port = ? AND transport = ?",
+                    lambda c: (session_id, c.client_ip, c.server_ip, c.server_port, c.transport),
+                )  # fmt: skip
+            dns = sorted(dns, key=lambda r: (r.client_ip, r.name))
+            if full["dns_records"]:
+                dns = _only_known(
+                    tx, dns, "dns_records WHERE session_id = ? AND client_ip = ? "
+                    "AND name = ? AND type = ?",
+                    lambda r: (session_id, r.client_ip, r.name, r.type),
+                )  # fmt: skip
             tx.executemany(
                 "INSERT INTO connections (session_id, client_ip, server_ip, server_port, "
                 "transport, service, packets, bytes_sent, bytes_received, first_seen, last_seen, "
@@ -375,7 +401,8 @@ class Repository:
             raise ValueError(table)
         last = 0
         while rows := self._db.query(
-            f"SELECT * FROM {table} WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?",
+            # The plus keeps SQLite from sorting the whole session for every page.
+            f"SELECT * FROM {table} WHERE +session_id = ? AND id > ? ORDER BY id LIMIT ?",
             (session_id, last, size),
         ):
             yield from rows
@@ -664,6 +691,10 @@ class Repository:
                 )
         self._db.checkpoint()
         return deleted
+
+
+def _only_known(tx, rows: Iterable, where: str, key: Callable[..., tuple]) -> list:
+    return [row for row in rows if tx.execute(f"SELECT 1 FROM {where}", key(row)).fetchone()]
 
 
 def _save_inventory(tx, devices: Iterable[Device]) -> None:

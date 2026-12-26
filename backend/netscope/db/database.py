@@ -39,6 +39,10 @@ class Database:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode = WAL")
+        # Enough for the indexes of a large session; the default of 2 MB is not.
+        self._db.execute("PRAGMA cache_size = -65536")
+        # Safe with WAL: a power cut can cost the last seconds, never the database.
+        self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.execute("PRAGMA secure_delete = ON")  # deleted history is overwritten
         try:

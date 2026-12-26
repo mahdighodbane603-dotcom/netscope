@@ -1,5 +1,6 @@
 """Schema, migrations, queries and clean-up, on real SQLite files."""
 
+import json
 import sqlite3
 import time
 
@@ -10,6 +11,7 @@ from netscope.activity import Activity, ServiceUse
 from netscope.db import Database, DatabaseVersionError, Repository
 from netscope.db.database import load_migrations
 from netscope.db.repository import CONNECTION_SORTS, DAY, DNS_SORTS
+from netscope.exports import json_parts
 from netscope.flows import Connection, DnsRecord, FlowTracker, TlsRecord
 from netscope.models import Alert, Device, Evidence, Severity
 
@@ -62,6 +64,49 @@ def age(repository, session_id, days):
             "WHERE id = ?",
             (moment, moment, session_id),
         )
+
+
+def test_a_flood_of_addresses_cannot_fill_the_disk(tmp_path):
+    database = Database(tmp_path / "x.db")
+    repository = Repository(database, most_rows=3)
+    session_id = repository.create_session("live", "flood", "running")
+
+    def flood(first, last):
+        numbers = range(first, last)
+        save(
+            repository, session_id,
+            connections=[
+                Connection(f"10.0.0.{n}", INTERNET, 443, "tcp", "HTTPS", NOW, NOW, 1, 10, 0)
+                for n in numbers
+            ],
+            dns=[DnsRecord(LAPTOP, f"n{n}.example", "A", NOW, NOW, 1) for n in numbers],
+        )  # fmt: skip
+
+    flood(0, 4)
+    flood(2, 9)  # 2 and 3 are known and keep counting, the rest is left out
+    total, rows = repository.connections(session_id, limit=20, offset=0)
+    assert total == 4
+    assert {row["client_ip"]: row["packets"] for row in rows} == {
+        "10.0.0.0": 1, "10.0.0.1": 1, "10.0.0.2": 2, "10.0.0.3": 2,
+    }  # fmt: skip
+    assert repository.dns_records(session_id, limit=20, offset=0)[0] == 4
+    database.close()
+
+
+def test_a_large_session_is_exported_in_few_pieces(tmp_path):
+    """One piece per row took the web server 40 seconds for 200,000 rows."""
+    database = Database(tmp_path / "x.db")
+    repository = Repository(database)
+    session_id = repository.create_session("pcap", "large", "running")
+    rows = [
+        Connection(f"10.0.{n // 250}.{n % 250}", INTERNET, 443, "tcp", "HTTPS", NOW, NOW, 1, 10, 0)
+        for n in range(6000)  # more than one page of `all_rows`
+    ]
+    save(repository, session_id, status="finished", connections=rows)
+    pieces = list(json_parts(repository, repository.session(session_id), None, dict))
+    assert len(pieces) < 100
+    assert len(json.loads("".join(pieces))["connections"]) == 6000
+    database.close()
 
 
 class TestMigrations:

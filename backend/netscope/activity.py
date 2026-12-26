@@ -79,8 +79,10 @@ class ActivityTracker:
         use = self._services.get((mac, service))
         if use is None:
             use = self._services[mac, service] = ServiceUse(mac, service, packet.ts, packet.ts)
-        use.first_seen = min(use.first_seen, packet.ts)
-        use.last_seen = max(use.last_seen, packet.ts)
+        if packet.ts > use.last_seen:
+            use.last_seen = packet.ts
+        elif packet.ts < use.first_seen:
+            use.first_seen = packet.ts
         use.bytes += packet.length
 
     def drain(self) -> tuple[list[Activity], list[ServiceUse]]:

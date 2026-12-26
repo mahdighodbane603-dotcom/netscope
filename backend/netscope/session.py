@@ -475,7 +475,7 @@ def build_snapshot(session: Session, window: int) -> dict:
                 "sent": stats.sent.counts[ip],
                 "received": stats.received.counts[ip],
             }
-            for ip, size in stats.hosts.top(10)
+            for ip, size in stats.busiest_hosts(10)
         ],
         "dns": {
             "queries": stats.dns_queries,

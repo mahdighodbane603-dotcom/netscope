@@ -61,7 +61,7 @@ def service_of(packet: Packet) -> str:
 
 def detailed_service(packet: Packet, port: int) -> str:
     """Like `service_of`, but tells unknown services apart by their port."""
-    name = service_of(packet)
+    name = packet.service or service_of(packet)
     if name.startswith("Other ") and 0 < port < 49152:
         return f"port {port}/{packet.transport}"
     return name

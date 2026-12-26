@@ -24,6 +24,14 @@ _LOCAL_NETWORKS = [
 
 @lru_cache(maxsize=16384)
 def is_local(ip: str) -> bool:
+    if ip.count(".") == 3 and ":" not in ip:  # nearly all of them, and much faster this way
+        first, second, _, _ = ip.split(".")
+        return (
+            first in ("10", "127")
+            or (first == "192" and second == "168")
+            or (first == "169" and second == "254")
+            or (first == "172" and second.isdecimal() and 16 <= int(second) <= 31)
+        )
     try:
         address = ipaddress.ip_address(ip)
     except ValueError:
@@ -34,14 +42,20 @@ def is_local(ip: str) -> bool:
 @lru_cache(maxsize=16384)
 def is_group_address(ip: str) -> bool:
     """Multicast, broadcast or unspecified: not one specific host."""
+    if ip.count(".") == 3 and ":" not in ip:
+        # Only a local network can use .255 as its broadcast address; on the internet
+        # it is an ordinary host.
+        first = ip.partition(".")[0]
+        return (
+            (first.isdecimal() and 224 <= int(first) <= 239)
+            or ip in ("0.0.0.0", "255.255.255.255")
+            or (ip.endswith(".255") and is_local(ip))
+        )
     try:
         address = ipaddress.ip_address(ip)
     except ValueError:
         return True
-    # Only a local network can use .255 as its broadcast address; on the internet
-    # it is an ordinary host.
-    broadcast = ip == "255.255.255.255" or (ip.endswith(".255") and is_local(ip))
-    return address.is_multicast or address.is_unspecified or broadcast
+    return address.is_multicast or address.is_unspecified
 
 
 @lru_cache(maxsize=4096)

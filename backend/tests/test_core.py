@@ -1,5 +1,8 @@
 """Statistics, device inventory, alert merging and capture files."""
 
+import ipaddress
+import itertools
+
 import pytest
 
 from helpers import (
@@ -157,6 +160,24 @@ class TestPcap:
         path.write_bytes(path.read_bytes()[:10])
         with pytest.raises(PcapError):
             list(read_pcap(path))
+
+
+def test_the_fast_address_checks_agree_with_python():
+    """They run for every packet, so IPv4 is judged without `ipaddress`."""
+    local = [ipaddress.ip_network(n) for n in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
+    )]  # fmt: skip
+    edges = (0, 1, 9, 10, 15, 16, 31, 32, 127, 168, 169, 172, 192, 223, 224, 239, 240, 254, 255)
+    for first, second, last in itertools.product(edges, edges, (0, 1, 255)):
+        ip = f"{first}.{second}.0.{last}"
+        address = ipaddress.ip_address(ip)
+        inside = any(address in network for network in local)
+        assert is_local(ip) == inside, ip
+        everyone = ip == "255.255.255.255" or (inside and last == 255)
+        special = address.is_multicast or address.is_unspecified
+        assert is_group_address(ip) == (special or everyone), ip
+    for text in ("", "x", "1.2.3", "a.b.c.d", "::ffff:10.0.0.1"):
+        assert not is_local(text)
 
 
 def test_address_helpers():

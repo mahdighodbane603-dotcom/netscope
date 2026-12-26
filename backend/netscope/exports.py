@@ -12,6 +12,7 @@ from netscope import __version__
 from netscope.db import Repository
 
 Mask = Callable[[dict], dict]
+PIECE = 65_536  # characters sent at once
 
 _TIMES = {"first_seen", "last_seen", "started_at", "ended_at", "first_packet_at", "last_packet_at"}
 _INTERNAL = {"id", "session_id", "key"}
@@ -49,7 +50,7 @@ def csv_lines(rows: Iterable[dict], what: str, mask: Mask) -> Iterator[str]:
     for row in rows:
         row = mask(row)
         writer.writerow([_cell(column, row[column]) for column in columns])
-        if buffer.tell() > 65_536:
+        if buffer.tell() > PIECE:
             yield buffer.getvalue()
             buffer.seek(0)
             buffer.truncate()
@@ -69,8 +70,27 @@ def _cell(column: str, value):
     return value
 
 
-def json_parts(repository: Repository, session: dict, health: dict | None, mask: Mask):
-    """Written piece by piece, because a session can have very many connections."""
+def json_parts(
+    repository: Repository, session: dict, health: dict | None, mask: Mask
+) -> Iterator[str]:
+    """Written piece by piece, because a session can have very many connections.
+
+    Handing over a piece costs the web server far more than making a row, so many
+    rows travel together.
+    """
+    waiting, size = [], 0
+    for text in _json_texts(repository, session, health, mask):
+        waiting.append(text)
+        size += len(text)
+        if size > PIECE:
+            yield "".join(waiting)
+            waiting, size = [], 0
+    yield "".join(waiting)
+
+
+def _json_texts(
+    repository: Repository, session: dict, health: dict | None, mask: Mask
+) -> Iterator[str]:
     head = {
         "made_by": f"NetScope {__version__}",
         "exported_at": _iso(datetime.now(UTC).timestamp()),

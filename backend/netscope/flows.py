@@ -97,13 +97,15 @@ class FlowTracker:
         flow = self._connections.get(key)
         if flow is None:
             flow = self._connections[key] = Connection(
-                client, server, port, packet.transport, service_of(packet), packet.ts, packet.ts,
-                server_name=self._names.get(server, ""),
+                client, server, port, packet.transport, packet.service or service_of(packet),
+                packet.ts, packet.ts, server_name=self._names.get(server, ""),
             )  # fmt: skip
         flow.packets += 1
         flow.has_content |= packet.has_content
-        flow.first_seen = min(flow.first_seen, packet.ts)
-        flow.last_seen = max(flow.last_seen, packet.ts)
+        if packet.ts > flow.last_seen:
+            flow.last_seen = packet.ts
+        elif packet.ts < flow.first_seen:
+            flow.first_seen = packet.ts
         if sent:
             flow.bytes_sent += packet.length
         else:
