@@ -12,39 +12,45 @@ from threading import Event, Lock, Thread
 
 from netscope import discovery
 from netscope.analyzer import Analyzer
+from netscope.db import Repository
 from netscope.models import RawFrame
 from netscope.netutil import is_local
+from netscope.recorder import REAL_MODES, Recorder
 from netscope.sources import live
 from netscope.sources.demo import CYCLE, DemoNetwork
 from netscope.sources.pcap import PcapError, read_pcap
-from netscope.store import DeviceStore
 
 log = logging.getLogger(__name__)
 
 Batches = Iterator[list[RawFrame]]
-_SAVE_EVERY = 30.0
+Source = Callable[["Session"], Batches]
 _ALERTS_SHOWN = 200
 
 
+class SessionBusyError(RuntimeError):
+    """The action does not fit the current session. Shown to the user."""
+
+
 class Session:
-    """An analyzer plus the thread that feeds it."""
+    """An analyzer, the thread that feeds it and the recorder that saves it."""
 
     def __init__(
         self,
         mode: str,
         label: str,
         analyzer: Analyzer,
-        source: Callable[[Session], Batches] | None = None,
-        on_save: Callable[[Session], None] | None = None,
+        source: Source | None = None,
         cleanup: Callable[[], None] | None = None,
     ) -> None:
+        self.id = 0
         self.mode, self.label = mode, label
         self.analyzer = analyzer
+        self.recorder: Recorder | None = None
         self.lock = Lock()
         self.status = "running" if source else "ready"
         self.error = ""
         self._stop = Event()
-        self._source, self._on_save, self._cleanup = source, on_save, cleanup
+        self._source, self._cleanup = source, cleanup
         self._thread = Thread(target=self._run, name=f"netscope-{mode}", daemon=True)
 
     def start(self) -> None:
@@ -54,9 +60,10 @@ class Session:
     def stop(self) -> None:
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        if self.status in ("running", "ready"):
+            self._thread.join(timeout=10)
+        elif self.status == "ready":
             self.status = "stopped"
+            self.save()
 
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -64,21 +71,20 @@ class Session:
     def wait(self, seconds: float) -> None:
         self._stop.wait(seconds)
 
-    def feed(self, batch: list[RawFrame]) -> None:
-        with self.lock:
-            for frame in batch:
-                self.analyzer.feed(frame)
+    def save(self) -> None:
+        if self.recorder:
+            self.recorder.save(self)
 
     def _run(self) -> None:
-        saved_at = time.monotonic()
         try:
             for batch in self._source(self):
-                self.feed(batch)
+                with self.lock:
+                    for frame in batch:
+                        self.analyzer.feed(frame)
                 if self._stop.is_set():
                     break
-                if self._on_save and time.monotonic() - saved_at > _SAVE_EVERY:
-                    self._on_save(self)
-                    saved_at = time.monotonic()
+                if self.recorder:
+                    self.recorder.save_if_due(self)
             self.status = "stopped" if self._stop.is_set() else "finished"
         except (PcapError, live.CaptureError) as error:
             self.status, self.error = "error", str(error)
@@ -87,21 +93,20 @@ class Session:
             self.status = "error"
             self.error = "Something went wrong while analysing. See the terminal for details."
         finally:
-            if self._on_save:
-                self._on_save(self)
+            self.save()
             if self._cleanup:
                 self._cleanup()
 
 
 class SessionManager:
-    def __init__(self, store: DeviceStore) -> None:
-        self._store = store
+    def __init__(self, repository: Repository) -> None:
+        self._repository = repository
         self._lock = Lock()  # serialises switching between sessions
         self.session: Session | None = None
 
     # -- starting and stopping ---------------------------------------------------
 
-    def start_demo(self, history: int = CYCLE) -> None:
+    def start_demo(self, history: int = CYCLE) -> int:
         def source(session: Session) -> Batches:
             start = int(time.time()) - history
             seconds = DemoNetwork(start).seconds()
@@ -112,9 +117,9 @@ class SessionManager:
                     return
                 yield frames
 
-        self._switch(Session("demo", "Synthetic home network", Analyzer(), source))
+        return self._switch(lambda: Session("demo", "Synthetic home network", Analyzer(), source))
 
-    def start_pcap(self, path: Path, name: str) -> None:
+    def start_pcap(self, path: Path, name: str) -> int:
         """Takes ownership of `path`: it is deleted once it has been read."""
 
         def source(session: Session) -> Batches:
@@ -123,27 +128,21 @@ class SessionManager:
                 yield batch
                 time.sleep(0)  # let the dashboard read progress in between
 
-        self._switch(
-            Session(
-                "pcap",
-                name,
-                Analyzer(keep_all=True),
-                source,
-                cleanup=lambda: path.unlink(missing_ok=True),
-            )
-        )
+        def cleanup() -> None:
+            path.unlink(missing_ok=True)
 
-    def start_live(self, interface_id: str) -> None:
+        return self._switch(lambda: Session("pcap", name, Analyzer(keep_all=True), source, cleanup))
+
+    def start_live(self, interface_id: str) -> int:
         interface = next((i for i in live.list_interfaces() if i.id == interface_id), None)
         if interface is None:
             raise live.CaptureError("That network interface is not available.")
-        self._switch(
+        return self._switch(
             lambda: Session(
                 "live",
                 interface.name,
                 self._real_network_analyzer(),
                 lambda session: live.capture(interface_id, session.stopped),
-                on_save=self._save_devices,
             )
         )
 
@@ -152,7 +151,7 @@ class SessionManager:
         target = discovery.current_target()
         neighbours = discovery.scan(target)
         session = self.session
-        if not (session and session.mode in ("live", "discovery") and session.status != "error"):
+        if not (session and session.mode in REAL_MODES and session.status in ("running", "ready")):
             self._switch(
                 lambda: Session("discovery", "Network scan", self._real_network_analyzer())
             )
@@ -161,24 +160,34 @@ class SessionManager:
         with session.lock:
             for ip, mac in neighbours:
                 session.analyzer.add_neighbour(ip, mac, now)
-        self._save_devices(session)
-        return {"network": str(target.network), "found": len({mac for _, mac in neighbours})}
+        session.save()
+        return {
+            "session_id": session.id,
+            "network": str(target.network),
+            "found": len({mac for _, mac in neighbours}),
+        }
 
     def stop(self) -> None:
         with self._lock:
             if self.session:
                 self.session.stop()
 
-    def _switch(self, session: Session | Callable[[], Session]) -> None:
+    def _switch(self, build: Callable[[], Session]) -> int:
         with self._lock:
             if self.session:
                 self.session.stop()
             # Built after the old session saved its devices, so none look new.
-            self.session = session if isinstance(session, Session) else session()
-            self.session.start()
+            session = build()
+            session.id = self._repository.create_session(
+                session.mode, session.label, session.status
+            )
+            session.recorder = Recorder(self._repository, session.id)
+            self.session = session
+            session.start()
+            return session.id
 
     def _real_network_analyzer(self) -> Analyzer:
-        known = self._store.load()
+        known = self._repository.known_devices()
         analyzer = Analyzer(
             known_macs=known,
             gateway_ip=live.default_gateway(),
@@ -187,38 +196,46 @@ class SessionManager:
         analyzer.devices.remembered = known
         return analyzer
 
-    def _save_devices(self, session: Session) -> None:
-        with session.lock:
-            devices = list(session.analyzer.devices.devices.values())
-        self._store.save(devices)
-
     # -- changes made by the user ------------------------------------------------
 
     def rename_device(self, mac: str, label: str) -> bool:
         session = self.session
-        if not session:
-            return False
-        with session.lock:
-            device = session.analyzer.devices.devices.get(mac)
-            if device is None:
-                return False
-            device.label = label
-        if session.mode in ("live", "discovery"):
-            self._store.save([device])
-        return True
+        known = self._repository.known_devices().get(mac)
+        if known:
+            known.label = label
+            self._repository.save_devices([known])
+        device = None
+        if session:
+            with session.lock:
+                device = session.analyzer.devices.devices.get(mac)
+                if device:
+                    device.label = label
+            if device:
+                session.save()
+        return bool(known or device)
 
-    def review_alert(self, alert_id: int, reviewed: bool) -> bool:
+    def review_alert(self, session_id: int, number: int, reviewed: bool) -> bool:
         session = self.session
-        if not session:
-            return False
-        with session.lock:
-            alert = session.analyzer.alerts.get(alert_id)
-            if alert:
-                alert.reviewed = reviewed
-        return alert is not None
+        if session and session.id == session_id:
+            with session.lock:
+                alert = session.analyzer.alerts.get(number)
+                if alert:
+                    alert.reviewed = reviewed
+            session.save()
+        return self._repository.review_alert(session_id, number, reviewed)
 
-    def forget_devices(self) -> None:
-        self._store.forget_all()
+    def forget_devices(self) -> int:
+        session = self.session
+        if session and session.mode in REAL_MODES and session.status in ("running", "ready"):
+            raise SessionBusyError("Stop the current capture first; it is using the device list.")
+        return self._repository.forget_devices()
+
+    def delete_session(self, session_id: int) -> bool:
+        with self._lock:
+            if self.session and self.session.id == session_id:
+                self.session.stop()
+                self.session = None
+        return self._repository.delete_session(session_id)
 
     # -- reading -----------------------------------------------------------------
 
@@ -227,10 +244,11 @@ class SessionManager:
         if session is None:
             return {"mode": "idle", "status": "idle"}
         with session.lock:
-            return _snapshot(session, window)
+            return build_snapshot(session, window)
 
 
-def _snapshot(session: Session, window: int) -> dict:
+def build_snapshot(session: Session, window: int) -> dict:
+    """Everything the dashboard shows. The caller holds the session's lock."""
     analyzer = session.analyzer
     stats, registry = analyzer.stats, analyzer.devices
     if session.mode == "pcap":
@@ -250,10 +268,12 @@ def _snapshot(session: Session, window: int) -> dict:
         for ip in device.ips
     }
     return {
+        "session_id": session.id,
         "mode": session.mode,
         "status": session.status,
         "source": session.label,
         "error": session.error,
+        "storage_failed": bool(session.recorder and session.recorder.failed),
         "packets": stats.packets,
         "bytes": stats.bytes,
         "undecodable": analyzer.undecodable,
@@ -288,5 +308,13 @@ def _snapshot(session: Session, window: int) -> dict:
             "recent": [dict(entry) for entry in stats.recent_dns],
         },
         "devices": [asdict(d) for d in registry.devices.values()],
-        "alerts": [asdict(a) for a in list(analyzer.alerts.alerts)[-_ALERTS_SHOWN:]][::-1],
+        "alerts": [alert_dict(a) for a in reversed(list(analyzer.alerts.alerts)[-_ALERTS_SHOWN:])],
     }
+
+
+def alert_dict(alert) -> dict:
+    """Same field names as the alerts stored in the database."""
+    row = asdict(alert)
+    row["number"], row["first_seen"] = row.pop("id"), row.pop("ts")
+    del row["key"]  # internal
+    return row

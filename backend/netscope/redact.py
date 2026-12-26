@@ -18,9 +18,19 @@ _SHORTENED = re.compile(r"[^\s,]+…[^\s,]+")  # long DNS names cut inside alert
 _DOMAIN = re.compile(r"(?<![\w.-])(?:[^\s.,:;()]+\.)+[a-z][a-z0-9-]+(?![\w-])", re.I)
 
 # Fields that hold nothing but a name, whatever it looks like.
-_NAME_FIELDS = {"hostname", "label", "name"}
+_NAME_FIELDS = {"hostname", "label", "name", "source"}
 # Fields the interface depends on; they never contain network data.
-_SAFE_FIELDS = {"mode", "status", "kind", "severity", "role", "type", "vendor", "protocol"}
+_SAFE_FIELDS = {
+    "mode",
+    "status",
+    "kind",
+    "severity",
+    "role",
+    "type",
+    "vendor",
+    "protocol",
+    "service",
+}
 
 
 class Redactor:

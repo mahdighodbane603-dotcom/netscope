@@ -20,6 +20,7 @@ from netscope.detectors import (
     TrafficSpikeDetector,
 )
 from netscope.devices import DeviceRegistry
+from netscope.flows import FlowTracker
 from netscope.models import Alert, Packet, RawFrame
 from netscope.stats import TrafficStats
 
@@ -66,6 +67,7 @@ class Analyzer:
         self.stats = TrafficStats(keep_all=keep_all)
         self.devices = DeviceRegistry(gateway_ip, own_macs)
         self.alerts = AlertBook(thresholds.merge_seconds)
+        self.flows = FlowTracker()
         self.undecodable = 0
         self._new_device = NewDeviceDetector(thresholds, known_macs)
         self._detectors: list[Detector] = [
@@ -86,6 +88,7 @@ class Analyzer:
     def process(self, packet: Packet) -> None:
         self.devices.observe(packet)
         self.stats.add(packet, self.devices.gateway_mac)
+        self.flows.add(packet)
         for detector in self._detectors:
             for alert in detector.inspect(packet):
                 self.alerts.add(alert)

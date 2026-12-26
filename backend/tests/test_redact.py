@@ -4,7 +4,7 @@ import re
 import pytest
 
 from netscope.redact import Redactor
-from netscope.session import Session, _snapshot
+from netscope.session import Session, build_snapshot
 from netscope.sources.demo import HOME, intruder
 from test_demo import START, analyse
 
@@ -47,7 +47,7 @@ def test_ordinary_text_and_control_fields_survive():
 
 def test_a_full_snapshot_contains_no_identity():
     session = Session("pcap", "home.pcap", analyse(700))
-    raw = json.dumps(_snapshot(session, 300), ensure_ascii=False)
+    raw = json.dumps(build_snapshot(session, 300), ensure_ascii=False)
     masked = json.dumps(Redactor().apply(json.loads(raw)), ensure_ascii=False)
     for host in [*HOME, intruder(0)]:
         for secret in (host.ip, host.mac, host.name):

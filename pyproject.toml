@@ -10,6 +10,7 @@ dependencies = [
     "psutil>=6.0",
     "scapy>=2.6",
     "uvicorn>=0.30",
+    "websockets>=13",
 ]
 
 [project.scripts]
@@ -29,16 +30,19 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/netscope"]
+packages = ["backend/netscope"]
+
+[tool.hatch.build.targets.wheel.force-include]
+frontend = "netscope/frontend"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["backend/tests"]
 addopts = "-q -m 'not e2e'"
 markers = ["e2e: drives a real browser (needs Chrome or Edge installed)"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["backend", "backend/tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

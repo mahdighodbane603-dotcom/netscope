@@ -1,144 +1,229 @@
-"""The HTTP API and session handling, with a fake network card."""
+"""REST and WebSocket interface, from request to database."""
 
 import time
 from itertools import chain, islice
 
 import pytest
-from fastapi.testclient import TestClient
-from scapy.layers.l2 import ARP, Ether
+from starlette.websockets import WebSocketDisconnect
 
-from netscope import api, discovery
-from netscope.api import create_app
-from netscope.models import Device, RawFrame
+from conftest import TOKEN, arp_frame, wait_for
+from netscope import discovery
+from netscope.api import routes
 from netscope.sources import live
 from netscope.sources.demo import DemoNetwork
 from netscope.sources.pcap import write_pcap
-from netscope.store import DeviceStore
 
 ROUTER, GUEST = "02:00:00:00:00:01", "02:00:00:00:00:66"
-HEADERS = {"X-NetScope": "1"}
+LIVE = {"mode": "live", "interface": "card0"}
+SOCKET = "ws://127.0.0.1/api/ws"
+ORIGIN = {"Origin": "http://127.0.0.1"}
+
+
+def upload(client, content, name="home.pcap"):
+    return client.post("/api/sessions/pcap", params={"name": name}, content=content)
+
+
+@pytest.fixture(scope="module")
+def demo_pcap(tmp_path_factory):
+    path = tmp_path_factory.mktemp("pcap") / "demo.pcap"
+    write_pcap(path, chain.from_iterable(islice(DemoNetwork(1_700_000_000).seconds(), 300)))
+    return path.read_bytes()
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(live, "default_gateway", lambda: "10.0.0.1")
-    monkeypatch.setattr(discovery, "own_addresses", lambda: {})
-    app = create_app(tmp_path)
-    with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
-        yield c
+def imported(client, demo_pcap):
+    """The id of a finished PCAP session."""
+    session_id = upload(client, demo_pcap).json()["session_id"]
+    wait_for(client, lambda s: s["status"] == "finished")
+    # The status changes just before the last write; stopping waits for it.
+    client.post("/api/sessions/current/stop")
+    return session_id
 
 
-def wait_for(client, condition, timeout=20):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        state = client.get("/api/state").json()
-        if condition(state):
-            return state
-        time.sleep(0.05)
-    pytest.fail(f"Timed out; last status: {state['status']} {state.get('error')}")
-
-
-def arp_frame(ts, mac, ip):
-    raw = bytes(Ether(src=mac, dst="ff:ff:ff:ff:ff:ff") / ARP(op=2, hwsrc=mac, psrc=ip))
-    return RawFrame(ts, raw, len(raw))
-
-
-@pytest.fixture
-def fake_card(monkeypatch):
-    """A network card that delivers `frames`, then stays silent."""
-    frames = []
-    card = live.Interface("card0", "Test card", "10.0.0.5", "", True)
-    monkeypatch.setattr(live, "list_interfaces", lambda: [card])
-
-    def capture(_, stopped):
-        yield list(frames)
-        while not stopped():
-            time.sleep(0.01)
-            yield []
-
-    monkeypatch.setattr(live, "capture", capture)
-    return frames
-
-
-class TestProtection:
-    def test_changes_need_the_custom_header(self, client):
-        assert client.post("/api/stop", headers={"X-NetScope": ""}).status_code == 200
-        del client.headers["X-NetScope"]
-        assert client.post("/api/stop").status_code == 403
+class TestAccess:
+    def test_every_endpoint_needs_the_token(self, client):
+        paths = client.app.openapi()["paths"]
+        assert len(paths) >= 14
+        for path, methods in paths.items():
+            url = (
+                path.replace("{session_id}", "1").replace("{number}", "1").replace("{mac}", ROUTER)
+            )
+            for method in methods:
+                for headers in ({"Authorization": ""}, {"Authorization": "Bearer wrong"}):
+                    response = client.request(method, url, headers=headers)
+                    assert response.status_code == 401, f"{method} {path}"
 
     def test_foreign_host_names_are_refused(self, client):
         assert client.get("/api/state", headers={"Host": "evil.example"}).status_code == 400
 
-    def test_security_headers(self, client):
-        assert "default-src 'self'" in client.get("/").headers["Content-Security-Policy"]
+    def test_page_loads_without_token_but_with_security_headers(self, client):
+        response = client.get("/", headers={"Authorization": ""})
+        assert response.status_code == 200 and TOKEN not in response.text
+        assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+
+    def test_no_cross_origin_permission_is_given(self, client):
+        response = client.get("/api/state", headers={"Origin": "https://evil.example"})
+        assert "access-control-allow-origin" not in response.headers
+
+    def test_files_outside_the_frontend_are_not_served(self, client):
+        for path in ("/../pyproject.toml", "/%2e%2e/pyproject.toml", "/..%5cpyproject.toml"):
+            assert client.get(path).status_code == 404
 
 
-class TestPcap:
-    def upload(self, client, path, name="home.pcap"):
-        return client.post("/api/pcap", params={"name": name}, content=path.read_bytes())
+class TestWebSocket:
+    def test_pushes_states_and_accepts_new_options(self, client, fake_card):
+        fake_card.append(arp_frame(time.time(), ROUTER, "10.0.0.1"))
+        client.post("/api/sessions", json=LIVE)
+        wait_for(client, lambda s: s.get("devices"))
+        with client.websocket_connect(SOCKET, headers=ORIGIN) as ws:
+            ws.send_json({"token": TOKEN})
+            assert ws.receive_json()["devices"][0]["mac"] == ROUTER
+            ws.send_json({"privacy": True})
+            assert ws.receive_json()["devices"][0]["mac"].startswith("MAC-")
+            ws.send_json({"window": "all"})
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
-    def test_analysis_and_cleanup(self, client, tmp_path):
-        path = tmp_path / "x.pcap"
-        write_pcap(path, chain.from_iterable(islice(DemoNetwork(1_700_000_000).seconds(), 300)))
-        assert self.upload(client, path).status_code == 202
-        state = wait_for(client, lambda s: s["status"] == "finished")
-        assert state["source"] == "home.pcap"
-        assert [a["kind"] for a in state["alerts"]] == ["arp_spoof", "port_scan", "new_device"]
-        assert sum(p["bytes"] for p in state["protocols"]) == state["bytes"]
-        assert state["series"]["times"][0] == 1_700_000_000
+    @pytest.mark.parametrize("message", ['{"token": "wrong"}', "{}", "not json", "[]"])
+    def test_needs_the_token(self, client, message):
+        with client.websocket_connect(SOCKET, headers=ORIGIN) as ws:
+            ws.send_text(message)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            assert closed.value.code == 1008
+
+    @pytest.mark.parametrize("headers", [{}, {"Origin": "http://evil.example"}])
+    def test_other_origins_are_refused(self, client, headers):
+        with (
+            pytest.raises(WebSocketDisconnect) as refused,
+            client.websocket_connect(SOCKET, headers=headers),
+        ):
+            pass
+        assert refused.value.code == 1008
+
+
+class TestPcapImport:
+    def test_results_are_stored_and_the_file_is_not(self, client, imported, tmp_path):
+        session = client.get(f"/api/sessions/{imported}").json()
+        assert (session["mode"], session["source"]) == ("pcap", "home.pcap")
+        assert session["status"] == "finished" and session["packets"] > 1000
+        assert session["first_packet_at"] == pytest.approx(1_700_000_000, abs=2)
+        assert (session["devices"], session["alerts"]) == (10, 3)
+        alerts = client.get(f"/api/sessions/{imported}/alerts").json()
+        assert [a["kind"] for a in alerts] == ["arp_spoof", "port_scan", "new_device"]
+        assert alerts[0]["evidence"] and alerts[0]["next_steps"]
         assert list(tmp_path.glob("*.upload")) == []
 
-    def test_wrong_file(self, client, tmp_path):
-        path = tmp_path / "x.pcap"
-        path.write_text("not a capture")
-        self.upload(client, path)
-        state = wait_for(client, lambda s: s["status"] == "error")
-        assert "not a PCAP" in state["error"]
+    def test_stored_connections_add_up_to_the_traffic(self, client, imported):
+        page = client.get(f"/api/sessions/{imported}/connections", params={"limit": 500}).json()
+        state = client.get("/api/state").json()
+        arp = next(p["bytes"] for p in state["protocols"] if p["protocol"] == "ARP")
+        assert page["total"] == len(page["items"]) <= 500
+        total = sum(c["bytes_sent"] + c["bytes_received"] for c in page["items"])
+        assert total == state["bytes"] - arp  # ARP has no IP addresses
 
-    def test_empty_and_oversized(self, client, tmp_path, monkeypatch):
-        assert client.post("/api/pcap", content=b"").status_code == 400
-        monkeypatch.setattr(api, "MAX_UPLOAD", 10)
-        assert client.post("/api/pcap", content=b"x" * 11).status_code == 413
+    def test_search_sort_and_paging(self, client, imported):
+        url = f"/api/sessions/{imported}/connections"
+        smb = client.get(url, params={"search": "445"}).json()
+        assert {c["service"] for c in smb["items"]} >= {"SMB"}
+        first = client.get(url, params={"limit": 3}).json()["items"]
+        rest = client.get(url, params={"limit": 3, "offset": 2}).json()["items"]
+        assert first[2] == rest[0]
+        dns = client.get(f"/api/sessions/{imported}/dns", params={"search": "%"}).json()
+        assert dns["total"] == 0  # wildcards are taken literally
+
+    @pytest.mark.parametrize("content", [b"", b"abc", b"GIF89a" + bytes(100), b"\x1f\x8b" * 50])
+    def test_other_files_are_rejected_at_once(self, client, content, tmp_path):
+        assert upload(client, content).status_code == 415
+        assert client.get("/api/sessions").json()["total"] == 0
         assert list(tmp_path.glob("*.upload")) == []
+
+    def test_too_large(self, client, demo_pcap, monkeypatch, tmp_path):
+        monkeypatch.setattr(routes, "MAX_UPLOAD", 1000)
+        assert upload(client, demo_pcap).status_code == 413
+        # Without a Content-Length the limit applies while receiving.
+        assert upload(client, iter([demo_pcap[:600], demo_pcap[600:1200]])).status_code == 413
+        assert list(tmp_path.glob("*.upload")) == []
+
+    def test_damaged_body_ends_in_a_clear_error(self, client, demo_pcap, tmp_path):
+        assert upload(client, demo_pcap[:10]).status_code == 201
+        assert "damaged" in wait_for(client, lambda s: s["status"] == "error")["error"]
+        client.post("/api/sessions/current/stop")
+        assert list(tmp_path.glob("*.upload")) == []
+
+    def test_file_name_is_cleaned(self, client, demo_pcap):
+        session_id = upload(client, demo_pcap, name='../<img src="x">.pcap').json()["session_id"]
+        source = client.get(f"/api/sessions/{session_id}").json()["source"]
+        assert not set('/<>"=') & set(source)
+
+
+class TestInputValidation:
+    @pytest.mark.parametrize(
+        "body", [{}, {"mode": "x"}, {"mode": "live"}, {"mode": "demo", "extra": 1}, []]
+    )
+    def test_start(self, client, body):
+        assert client.post("/api/sessions", json=body).status_code == 422
+
+    @pytest.mark.parametrize("days", [-1, 3651, "many", None])
+    def test_retention(self, client, days):
+        assert client.put("/api/settings", json={"retention_days": days}).status_code == 422
+        assert client.get("/api/settings").json() == {"retention_days": 30}
+
+    def test_paging_sorting_and_ids(self, client, imported):
+        url = f"/api/sessions/{imported}/connections"
+        for bad in ({"limit": 0}, {"limit": 501}, {"offset": -1}, {"sort": "id; DROP TABLE x"}):
+            assert client.get(url, params=bad).status_code == 422
+        for missing in (0, -1, 999, 2**70):
+            assert client.get(f"/api/sessions/{missing}").status_code == 404
+        assert client.put("/api/devices/nonsense", json={"label": "x"}).status_code == 422
+        assert client.put(f"/api/devices/{ROUTER}", json={"label": "x" * 61}).status_code == 422
+        assert client.put(f"/api/devices/{ROUTER}", json={"label": "x"}).status_code == 404
 
 
 def test_idle_then_demo_with_history(client):
     assert client.get("/api/state").json() == {"mode": "idle", "status": "idle"}
-    assert client.post("/api/demo").status_code == 202
+    session_id = client.post("/api/sessions", json={"mode": "demo"}).json()["session_id"]
     state = wait_for(client, lambda s: len(s.get("alerts", [])) >= 5)
-    assert state["mode"] == "demo" and state["rate"] >= 0
-    assert client.post("/api/stop").status_code == 200
-    assert client.get("/api/state").json()["status"] == "stopped"
+    assert state["mode"] == "demo" and state["session_id"] == session_id
+    client.post("/api/sessions/current/stop")
+    session = client.get(f"/api/sessions/{session_id}").json()
+    assert session["status"] == "stopped" and session["alerts"] >= 5
 
 
 class TestLive:
     def test_inventory_and_names_survive_a_restart(self, client, fake_card):
         fake_card.append(arp_frame(time.time(), ROUTER, "10.0.0.1"))
-        assert client.post("/api/live", json={"interface": "card0"}).status_code == 202
+        client.post("/api/sessions", json=LIVE)
         state = wait_for(client, lambda s: s.get("devices"))
         assert state["devices"][0]["role"] == "gateway" and state["alerts"] == []
         assert client.put(f"/api/devices/{ROUTER}", json={"label": " My router "}).is_success
+        assert client.delete("/api/devices").status_code == 409  # in use
 
         # Second session: the router is known, so only the guest is new.
         fake_card.append(arp_frame(time.time(), GUEST, "10.0.0.66"))
-        client.post("/api/live", json={"interface": "card0"})
+        client.post("/api/sessions", json=LIVE)
         state = wait_for(client, lambda s: len(s.get("devices", [])) == 2)
         assert state["devices"][0]["label"] == "My router"
         assert [a["title"] for a in state["alerts"]] == [
             "New device joined: Private (randomised) address"
         ]
+        client.post("/api/sessions/current/stop")
+        assert client.delete("/api/devices").json() == {"forgotten": 2}
 
-    def test_failure_is_reported(self, client, fake_card, monkeypatch):
+    def test_failure_is_reported_and_stored(self, client, fake_card, monkeypatch):
         def broken(*_):
             raise live.CaptureError("No permission.")
             yield
 
         monkeypatch.setattr(live, "capture", broken)
-        client.post("/api/live", json={"interface": "card0"})
+        session_id = client.post("/api/sessions", json=LIVE).json()["session_id"]
         assert wait_for(client, lambda s: s["status"] == "error")["error"] == "No permission."
+        client.post("/api/sessions/current/stop")
+        assert client.get(f"/api/sessions/{session_id}").json()["error"] == "No permission."
 
     def test_unknown_interface(self, client, fake_card):
-        assert client.post("/api/live", json={"interface": "nope"}).status_code == 409
+        body = {"mode": "live", "interface": "nope"}
+        assert client.post("/api/sessions", json=body).status_code == 409
 
 
 class TestDiscovery:
@@ -150,74 +235,49 @@ class TestDiscovery:
 
     def test_works_without_capture(self, client):
         assert client.get("/api/discovery").json() == {"network": "10.0.0.0/24"}
-        assert client.post("/api/discovery").json() == {"network": "10.0.0.0/24", "found": 1}
-        state = client.get("/api/state").json()
-        assert state["mode"] == "discovery" and state["devices"][0]["ips"] == ["10.0.0.1"]
+        result = client.post("/api/discovery").json()
+        assert (result["network"], result["found"]) == ("10.0.0.0/24", 1)
+        devices = client.get(f"/api/sessions/{result['session_id']}/devices").json()
+        assert devices[0]["ips"] == ["10.0.0.1"]
 
     def test_real_devices_never_mix_with_demo(self, client):
-        client.post("/api/demo")
+        client.post("/api/sessions", json={"mode": "demo"})
         client.post("/api/discovery")
         state = client.get("/api/state").json()
         assert state["mode"] == "discovery" and len(state["devices"]) == 1
+        # The new scan already knew this device, but none of the demo ones.
+        assert client.delete("/api/devices").status_code == 409
 
 
-def test_review_and_unknown_ids(client, fake_card):
+def test_reviewing_alerts_now_and_later(client, fake_card):
     now = time.time()
     fake_card += [arp_frame(now, ROUTER, "10.0.0.1"), arp_frame(now + 1, GUEST, "10.0.0.1")]
-    client.post("/api/live", json={"interface": "card0"})
+    session_id = client.post("/api/sessions", json=LIVE).json()["session_id"]
     alert = wait_for(client, lambda s: s.get("alerts"))["alerts"][0]
     assert alert["severity"] == "critical"
-    assert client.put(f"/api/alerts/{alert['id']}", json={"reviewed": True}).is_success
+    url = f"/api/sessions/{session_id}/alerts"
+    assert client.put(f"{url}/{alert['number']}", json={"reviewed": True}).status_code == 204
     assert client.get("/api/state").json()["alerts"][0]["reviewed"] is True
-    assert client.put("/api/alerts/999", json={"reviewed": True}).status_code == 404
-    assert client.put(f"/api/devices/{GUEST[:-1]}9", json={"label": "x"}).status_code == 404
-    assert client.put(f"/api/devices/{ROUTER}", json={"label": "x" * 61}).status_code == 422
-    private = client.get("/api/state", params={"privacy": True})
-    assert ROUTER not in private.text and "10.0.0.1" not in private.text
+    client.post("/api/sessions/current/stop")
+    client.post("/api/sessions", json={"mode": "demo"})  # now it only lives in the database
+    assert client.get(url).json()[0]["reviewed"] is True
+    client.put(f"{url}/{alert['number']}", json={"reviewed": False})
+    assert client.get(url).json()[0]["reviewed"] is False
+    assert client.put(f"{url}/999", json={"reviewed": True}).status_code == 404
 
 
-def test_store_keeps_first_seen_and_can_forget(tmp_path):
-    store = DeviceStore(tmp_path / "d.db")
-    store.save([Device(ROUTER, 100, 200)])
-    store.save([Device(ROUTER, 150, 180, label="Router")])
-    saved = store.load()[ROUTER]
-    assert (saved.first_seen, saved.last_seen, saved.label) == (100, 200, "Router")
-    store.forget_all()
-    assert store.load() == {}
-    store.close()
+def test_privacy_mask_covers_every_reading_endpoint(client, imported):
+    base = f"/api/sessions/{imported}"
+    for path in ("/api/state", "/api/sessions", base, *(f"{base}/{part}" for part in
+                 ("connections", "dns", "devices", "alerts"))):  # fmt: skip
+        open_text = client.get(path).text
+        masked = client.get(path, params={"privacy": True}).text
+        assert open_text != masked
+        for secret in ("10.20.30.", "a0:40:a0", ".example", "family-nas", "home.pcap"):
+            assert secret not in masked, f"{secret} in {path}"
 
 
-def test_capture_reads_until_stopped(monkeypatch):
-    """The real capture loop, with a stand-in for Scapy's socket."""
-    from scapy.all import conf
-
-    class Socket:
-        LL, closed = Ether, False
-        sent = 0
-
-        def recv_raw(self):
-            self.sent += 1
-            time.sleep(0.001)
-            return (Ether, b"x" * 60, 5.0) if self.sent <= 3 else (None, None, None)
-
-        @staticmethod
-        def select(sockets, _):
-            return sockets
-
-        def close(self):
-            Socket.closed = True
-
-    seen = {}
-
-    def listen(iface, promisc):
-        seen.update(iface=iface, promisc=promisc)
-        return Socket()
-
-    monkeypatch.setattr(conf, "L2listen", listen)
-    monkeypatch.setattr(
-        live, "list_interfaces", lambda: [live.Interface("c", "c", "10.0.0.1", "", True)]
-    )
-    turns = iter([False, True])
-    batches = list(live.capture("c", lambda: next(turns)))
-    assert [f.ts for f in batches[0]] == [5.0] * 3
-    assert seen == {"iface": "c", "promisc": False} and Socket.closed
+def test_deleting_sessions(client, imported):
+    assert client.delete(f"/api/sessions/{imported}").status_code == 204
+    assert client.get(f"/api/sessions/{imported}/connections").status_code == 404
+    assert client.get("/api/state").json()["mode"] == "idle"

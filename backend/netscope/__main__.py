@@ -1,8 +1,12 @@
-"""Command line entry point: `netscope` or `python -m netscope`."""
+"""Command line entry point: `netscope` or `python -m netscope`.
+
+One process serves everything: REST API, WebSocket, database and frontend.
+"""
 
 from __future__ import annotations
 
 import argparse
+import secrets
 import socket
 import sys
 import threading
@@ -12,7 +16,7 @@ from pathlib import Path
 
 from netscope import __version__
 
-HOST = "127.0.0.1"  # never offered to the network: the dashboard has no login
+HOST = "127.0.0.1"  # fixed on purpose: the dashboard is never offered to the network
 
 
 def main() -> int:
@@ -47,20 +51,29 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from netscope.api import create_app
+    from netscope.db import DatabaseVersionError
 
     with socket.socket() as probe:
         if probe.connect_ex((HOST, args.port)) == 0:
             print(f"Port {args.port} is in use. Try --port {args.port + 1}.", file=sys.stderr)
             return 1
 
-    app = create_app(args.data_dir)
+    token = secrets.token_urlsafe(32)
+    try:
+        app = create_app(args.data_dir, token)
+    except DatabaseVersionError as error:
+        print(error, file=sys.stderr)
+        return 1
     if args.demo:
         app.state.manager.start_demo()
-    url = f"http://{HOST}:{args.port}"
-    print(f"NetScope {__version__} is running at {url}  (Ctrl+C to stop)")
+
+    # The part after "#" stays in the browser: it is not sent or logged anywhere.
+    link = f"http://{HOST}:{args.port}/#token={token}"
+    print(f"NetScope {__version__} is running. Open this link:\n\n  {link}\n", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     if not args.no_browser:
-        threading.Timer(1, webbrowser.open, [url]).start()
-    uvicorn.run(app, host=HOST, port=args.port, log_level="warning")
+        threading.Timer(1, webbrowser.open, [link]).start()
+    uvicorn.run(app, host=HOST, port=args.port, log_level="warning", ws_max_size=4096)
     return 0
 
 
