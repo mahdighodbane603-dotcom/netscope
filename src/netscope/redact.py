@@ -1,0 +1,52 @@
+"""Privacy mask: makes a snapshot safe to show in a screenshot or video.
+
+It runs on the server, on the finished snapshot, so no view can forget to use
+it. The same value always gets the same stand-in, which keeps the data readable.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from typing import Any
+
+_MAC = re.compile(r"\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", re.I)
+_IPV4 = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)")
+_IPV6 = re.compile(r"(?<![\w:])(?=[0-9a-f:]*:[0-9a-f:]*:)[0-9a-f:]{3,39}(?![\w:])", re.I)
+_SHORTENED = re.compile(r"[^\s,]+…[^\s,]+")  # long DNS names cut inside alerts
+_DOMAIN = re.compile(r"(?<![\w.-])(?:[^\s.,:;()]+\.)+[a-z][a-z0-9-]+(?![\w-])", re.I)
+
+# Fields that hold nothing but a name, whatever it looks like.
+_NAME_FIELDS = {"hostname", "label", "name"}
+# Fields the interface depends on; they never contain network data.
+_SAFE_FIELDS = {"mode", "status", "kind", "severity", "role", "type", "vendor", "protocol"}
+
+
+class Redactor:
+    def __init__(self) -> None:
+        # A random salt per run: stand-ins cannot be reversed by hashing guesses.
+        self._salt = secrets.token_bytes(16)
+
+    def apply(self, value: Any, field: str = "") -> Any:
+        if isinstance(value, dict):
+            return {key: self.apply(item, key) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.apply(item, field) for item in value]
+        if not isinstance(value, str) or not value or field in _SAFE_FIELDS:
+            return value
+        if field in _NAME_FIELDS:
+            return self._stand_in("name", value)
+        for pattern, prefix in (
+            (_MAC, "MAC"),
+            (_IPV4, "IP"),
+            (_IPV6, "IP"),
+            (_SHORTENED, "name"),
+            (_DOMAIN, "name"),
+        ):
+            value = pattern.sub(lambda m, p=prefix: self._stand_in(p, m[0]), value)
+        return value
+
+    def _stand_in(self, prefix: str, value: str) -> str:
+        digest = hashlib.blake2s(value.lower().encode(), key=self._salt, digest_size=3)
+        return f"{prefix}-{digest.hexdigest()}"

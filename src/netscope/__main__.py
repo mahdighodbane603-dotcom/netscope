@@ -1,0 +1,68 @@
+"""Command line entry point: `netscope` or `python -m netscope`."""
+
+from __future__ import annotations
+
+import argparse
+import socket
+import sys
+import threading
+import webbrowser
+from itertools import chain, islice
+from pathlib import Path
+
+from netscope import __version__
+
+HOST = "127.0.0.1"  # never offered to the network: the dashboard has no login
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="netscope", description="Network traffic analyzer")
+    parser.add_argument("--version", action="version", version=f"NetScope {__version__}")
+    parser.add_argument("--port", type=int, default=8737)
+    parser.add_argument("--demo", action="store_true", help="start with synthetic traffic")
+    parser.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    parser.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    parser.add_argument(
+        "--export-demo", type=Path, metavar="FILE", help="write ten demo minutes as PCAP and exit"
+    )
+    args = parser.parse_args()
+
+    if args.export_demo:
+        return _export_demo(args.export_demo)
+    return _serve(args)
+
+
+def _export_demo(path: Path) -> int:
+    from netscope.sources.demo import CYCLE, DemoNetwork
+    from netscope.sources.pcap import write_pcap
+
+    fixed_start = 1_767_225_600  # 2026-01-01 00:00 UTC, so the file is reproducible
+    frames = chain.from_iterable(islice(DemoNetwork(fixed_start).seconds(), CYCLE))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Wrote {write_pcap(path, frames)} packets to {path}")
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from netscope.api import create_app
+
+    with socket.socket() as probe:
+        if probe.connect_ex((HOST, args.port)) == 0:
+            print(f"Port {args.port} is in use. Try --port {args.port + 1}.", file=sys.stderr)
+            return 1
+
+    app = create_app(args.data_dir)
+    if args.demo:
+        app.state.manager.start_demo()
+    url = f"http://{HOST}:{args.port}"
+    print(f"NetScope {__version__} is running at {url}  (Ctrl+C to stop)")
+    if not args.no_browser:
+        threading.Timer(1, webbrowser.open, [url]).start()
+    uvicorn.run(app, host=HOST, port=args.port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
