@@ -5,10 +5,8 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
 
 ## Open
 
-- [ ] **Docker image.** The files are written and `docker compose config` accepts them, but no image has been built yet.
-      Docker Desktop cannot start on the development computer, because the Windows feature "Virtual Machine
-      Platform" is off. That takes administrator rights and a restart. The job "Docker image" on GitHub builds it and
-      tests demo mode, live capture on Linux and `compose.yaml`.
+- [ ] **Live capture from a container on Linux.** The command is in the README. Docker Desktop on Windows cannot test it, so
+      the job "Docker image" on GitHub does; it has not run yet.
 - [ ] **Claude as the cloud model.** There is no API key in `.env`. The requests run through Anthropic's real
       library against a pretend server; no answer from Claude itself has been seen.
 - [ ] **Screen readers (manual).** The automatic checks pass, but nobody has tried it with NVDA, Narrator or
@@ -23,6 +21,10 @@ Everything ticked was really tested, on 26 December 2026 on Windows 11 unless it
 
 ## Done
 
+- [x] **Docker on Windows.** On 27 December 2026 with Docker Desktop 4.103.0: the image was built, `compose.yaml` started
+      healthy, and the port was open on `127.0.0.1` only. In a browser: a capture file opened, TShark showed the
+      layers of a packet, "Find devices" explained why it cannot work, and the session was still there after a restart.
+      No administrator rights, no capabilities, nothing private in the image. Demo mode passed the smoke test.
 - [x] **Linux.** [GitHub Actions](https://github.com/mahdighodbane603-dotcom/netscope/actions/runs/52012678825) ran
       all tests on Ubuntu with Python 3.11 and 3.13, the browser tests, and `start.sh` in demo mode and with a real
       capture as root. All passed. WSL could not be used: the development computer has no distribution, and

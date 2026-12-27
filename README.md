@@ -87,7 +87,8 @@ Only capture and scan networks that you own or have permission to test.
 
 ### With Docker
 
-For a look at the demo or at capture files, without installing uv, Python or Wireshark:
+For a look at the demo or at capture files, without installing uv, Python or Wireshark. Start Docker
+Desktop first, wait until it says that the engine is running, then:
 
 ```
 docker compose up --build
