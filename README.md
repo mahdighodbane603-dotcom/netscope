@@ -340,8 +340,10 @@ Speed was measured on a laptop with 12 processor threads.
 - **AI answers can be wrong.** NetScope checks citations and addresses, not the reasoning. The small local model
   sometimes names the wrong device, and needs 10 seconds to 3 minutes per answer on a laptop.
 - Claude as the cloud model was only tested against a pretend server, not with a real key.
+- Not tried yet: a real screen reader, a real desktop notification of the system, and learned behaviour over weeks
+  of real use.
 
-[TODO.md](TODO.md) lists what has not been tested yet, and [ROADMAP.md](ROADMAP.md) what could come next.
+[ROADMAP.md](ROADMAP.md) lists what could come next.
 
 ## Development
 

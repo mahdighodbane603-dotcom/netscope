@@ -1,6 +1,6 @@
 # LinkedIn material
 
-Everything here was built and tested. What was not tested is in [TODO.md](TODO.md); please do not claim it.
+Everything here was built and tested. What was not tested is under "Honest limitations" in the README; please do not claim it.
 
 ## Post
 

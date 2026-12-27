@@ -58,7 +58,7 @@ strict Content Security Policy, no `innerHTML`, bound SQL parameters, no shell.
 | # | Finding | Evidence | State |
 | --- | --- | --- | --- |
 | 24 | About 85,000 packets per second. Enough for a home network; a file with a million packets takes 12 seconds. | Measured with 175,291 demo packets | **Not faster.** Every packet is now examined more closely: 62,000 per second instead of 70,000 (both measured on the same day). A million packets take 27 seconds in the whole program, with 106 MB of memory |
-| 25 | Never measured with a really large file or a long live run. | `TODO.md` | **Fixed.** See below; two real problems were found and removed |
+| 25 | Never measured with a really large file or a long live run. | The project's own notes | **Fixed.** See below; two real problems were found and removed |
 
 ## About the "cut-off header"
 
