@@ -94,10 +94,10 @@ masked runs of the assistant never contain real names in the first place.
 - **Local means local.** The Ollama address must be this computer, proxies are ignored, and Ollama's own
   cloud models are refused.
 - **Own loop instead of a framework.** The loop has about 30 lines, works with both providers and has the
-  approval step and the log built in. Claude is called through Anthropic's official library.
-- **Claude Opus 5.6 is the default cloud model.** `CLAUDE_MODEL` in `.env` changes it. Anthropic requires
+  approval step and the log built in. The cloud model is called through Anthropic's official library.
+- **The cloud model has a default,** and a setting in `.env` changes it. Anthropic requires
   30-day data retention for this model. If the model declines a request, Anthropic may answer with
-  another Claude model (`fallbacks`); the data stays with the same provider.
+  another of its models (`fallbacks`); the data stays with the same provider.
 - **Answers are checked without AI** where possible: cited tables must exist, and addresses must occur in
   the data. Triage can change the order of alerts, but not their severity or which ones are shown.
 

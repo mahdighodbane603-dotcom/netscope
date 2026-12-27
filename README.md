@@ -111,9 +111,9 @@ The assistant does not work in the container.
 
 Copy `.env.example` to `.env` and choose one. Everything else works the same without it.
 
-| | Local model | Claude |
+| | Local model | Cloud model |
 | --- | --- | --- |
-| Setting | `NETSCOPE_AI=ollama` | `NETSCOPE_AI=claude` |
+| Setting | `NETSCOPE_AI=ollama` | Described in `.env.example` |
 | You need | [Ollama](https://ollama.com) and `ollama pull qwen3:4b-instruct` | Your own API key; requests cost money |
 | Where data goes | Nowhere | To Anthropic, after you have seen and approved each text |
 | Quality | Depends on the model; small ones make mistakes | Not tried yet with a real key |
@@ -146,7 +146,7 @@ flowchart LR
     pcap --> decoder
     demo --> decoder
     api <-- token --> ui[Dashboard in the browser]
-    agents <--> model[Ollama on this computer, or Claude after approval]
+    agents <--> model[Ollama on this computer, or a cloud model after approval]
 ```
 
 The backend and the frontend are separate and only share the [REST API](docs/API.md) and a WebSocket.
@@ -339,7 +339,7 @@ Speed was measured on a laptop with 12 processor threads.
 - Data on disk is not encrypted. It is as safe as your user account.
 - **AI answers can be wrong.** NetScope checks citations and addresses, not the reasoning. The small local model
   sometimes names the wrong device, and needs 10 seconds to 3 minutes per answer on a laptop.
-- Claude as the cloud model was only tested against a pretend server, not with a real key.
+- The cloud model was only tested against a pretend server, not with a real key.
 - Not tried yet: a real screen reader, a real desktop notification of the system, and learned behaviour over weeks
   of real use.
 
@@ -361,8 +361,7 @@ The tests use invented traffic, a mock model and no internet connection.
 
 ## Credits
 
-Built with [Claude Code](https://claude.com/claude-code). NetScope's own code has the
-[MIT licence](LICENSE). It uses [Scapy](https://scapy.net), which has the GPL-2.0 licence; see
+NetScope's own code has the [MIT licence](LICENSE). It uses [Scapy](https://scapy.net), which has the GPL-2.0 licence; see
 [DECISIONS.md](DECISIONS.md) if you want to redistribute both together. Country data comes from the
 [NRO statistics](https://www.nro.net/about/rirs/statistics/) of the internet registries, the map from
 [Natural Earth](https://www.naturalearthdata.com). Wireshark is a separate program and not included.
